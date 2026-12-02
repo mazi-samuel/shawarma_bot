@@ -25,3 +25,9 @@ next-env.d.ts
 
 .vercel
 .env*
+
+# local tooling and scratch files
+.claude/
+.agents/
+skills-lock.json
+scratch_creator_kit.html
