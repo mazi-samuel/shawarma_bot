@@ -1,8 +1,9 @@
 import "./env";
 import { eq } from "drizzle-orm";
 import { db } from "../src/lib/db";
-import { menuItems, faqs } from "../src/lib/db/schema";
-import { createVendor, getVendorBySlug, linkVendorWhatsapp, updateVendorSettings } from "../src/lib/vendor/vendor";
+import { products, faqs } from "../src/lib/db/schema";
+import { createVendor, getVendorBySlug, linkVendorWhatsapp } from "../src/lib/vendor/vendor";
+import { createSingleVariantProduct } from "../src/lib/bot/menu-flow";
 
 const DEMO_SLUG = "demo-shawarma";
 const DEMO_ADMIN_PHONE = process.env.VENDOR_PHONE_NUMBER ?? "2348000000001";
@@ -21,19 +22,20 @@ async function main() {
       slug: DEMO_SLUG,
       adminPhone: DEMO_ADMIN_PHONE,
       currency: "NGN",
+      businessType: "food",
     });
-    // Demo credentials are intentionally fake — this vendor can be driven
-    // end-to-end via simulated webhook payloads (see README) without a real
-    // Meta/Paystack account. Swap in real values via the vendor's own admin
-    // WhatsApp flow ("menu" -> Settings) once you have real ones.
+    // Demo WhatsApp credentials are intentionally fake — this vendor can be
+    // driven end-to-end via simulated webhook payloads (see README) without a
+    // real Meta account. Payout bank (Settings) and subscription (Billing) are
+    // NOT seeded here on purpose — drive those through the admin chat flow
+    // against the mock Paystack server for a realistic end-to-end test.
     vendor = (await linkVendorWhatsapp(DEMO_SLUG, "000000000000demo", "demo-token-not-real")) ?? vendor;
-    vendor = (await updateVendorSettings(vendor.id, { paystackSecretKey: "sk_test_demo_not_real" })) ?? vendor;
     console.log(`Created demo vendor with id ${vendor.id}, slug "${vendor.slug}".`);
     console.log(`Admin identity: message the demo vendor's number (phone_number_id 000000000000demo) FROM ${DEMO_ADMIN_PHONE} to reach the admin flow.`);
   }
 
   if (vendorAlreadyExisted) {
-    const existingItems = await db.select().from(menuItems).where(eq(menuItems.vendorId, vendor.id)).limit(1);
+    const existingItems = await db.select().from(products).where(eq(products.vendorId, vendor.id)).limit(1);
     if (existingItems.length > 0) {
       console.log("Demo vendor already has menu/FAQ data — skipping re-seed. Done.");
       process.exit(0);
@@ -41,87 +43,22 @@ async function main() {
   }
 
   console.log("Seeding menu items...");
-  await db.insert(menuItems).values(
-    [
-      {
-        name: "Classic Beef Shawarma",
-        category: "shawarma" as const,
-        description: "Grilled beef strips, garlic sauce, pickles, in a toasted wrap.",
-        priceKobo: 250000,
-        prepMinutes: 10,
-      },
-      {
-        name: "Chicken Shawarma",
-        category: "shawarma" as const,
-        description: "Marinated grilled chicken, garlic mayo, veggies.",
-        priceKobo: 230000,
-        prepMinutes: 10,
-      },
-      {
-        name: "Spicy Chicken Shawarma",
-        category: "shawarma" as const,
-        description: "Chicken shawarma with extra chili sauce.",
-        priceKobo: 240000,
-        prepMinutes: 12,
-      },
-      {
-        name: "Mixed Meat Shawarma",
-        category: "shawarma" as const,
-        description: "Beef and chicken combo with special sauce.",
-        priceKobo: 280000,
-        prepMinutes: 15,
-      },
-      {
-        name: "Meat Pie",
-        category: "pastry" as const,
-        description: "Flaky pastry filled with seasoned minced meat and potatoes.",
-        priceKobo: 80000,
-        prepMinutes: 5,
-      },
-      {
-        name: "Sausage Roll",
-        category: "pastry" as const,
-        description: "Classic sausage wrapped in golden puff pastry.",
-        priceKobo: 60000,
-        prepMinutes: 5,
-      },
-      {
-        name: "Chicken Pie",
-        category: "pastry" as const,
-        description: "Buttery pastry filled with creamy chicken filling.",
-        priceKobo: 90000,
-        prepMinutes: 5,
-      },
-      {
-        name: "Doughnut",
-        category: "pastry" as const,
-        description: "Soft, sugar-coated doughnut.",
-        priceKobo: 40000,
-        prepMinutes: 3,
-      },
-      {
-        name: "Chapman",
-        category: "drink" as const,
-        description: "Refreshing Nigerian fruit cocktail, chilled.",
-        priceKobo: 100000,
-        prepMinutes: 3,
-      },
-      {
-        name: "Zobo",
-        category: "drink" as const,
-        description: "Chilled hibiscus drink with ginger and pineapple.",
-        priceKobo: 80000,
-        prepMinutes: 3,
-      },
-      {
-        name: "Bottled Water",
-        category: "drink" as const,
-        description: "50cl bottled water.",
-        priceKobo: 30000,
-        prepMinutes: 1,
-      },
-    ].map((item) => ({ ...item, vendorId: vendor!.id }))
-  );
+  const demoMenu = [
+    { name: "Classic Beef Shawarma", category: "Shawarma", priceKobo: 250000, prepMinutes: 10 },
+    { name: "Chicken Shawarma", category: "Shawarma", priceKobo: 230000, prepMinutes: 10 },
+    { name: "Spicy Chicken Shawarma", category: "Shawarma", priceKobo: 240000, prepMinutes: 12 },
+    { name: "Mixed Meat Shawarma", category: "Shawarma", priceKobo: 280000, prepMinutes: 15 },
+    { name: "Meat Pie", category: "Pastry", priceKobo: 80000, prepMinutes: 5 },
+    { name: "Sausage Roll", category: "Pastry", priceKobo: 60000, prepMinutes: 5 },
+    { name: "Chicken Pie", category: "Pastry", priceKobo: 90000, prepMinutes: 5 },
+    { name: "Doughnut", category: "Pastry", priceKobo: 40000, prepMinutes: 3 },
+    { name: "Chapman", category: "Drink", priceKobo: 100000, prepMinutes: 3 },
+    { name: "Zobo", category: "Drink", priceKobo: 80000, prepMinutes: 3 },
+    { name: "Bottled Water", category: "Drink", priceKobo: 30000, prepMinutes: 1 },
+  ];
+  for (const item of demoMenu) {
+    await createSingleVariantProduct(vendor.id, item);
+  }
 
   console.log("Seeding FAQs...");
   await db.insert(faqs).values(

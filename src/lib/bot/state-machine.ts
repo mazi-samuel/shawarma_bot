@@ -4,16 +4,23 @@ import { customers, orders, orderItems } from "@/lib/db/schema";
 import type { Vendor } from "@/lib/vendor/vendor";
 import { sendText, sendInteractiveList, sendInteractiveButtons } from "@/lib/whatsapp/client";
 import {
-  CATEGORY_LABELS,
+  categoryLabel,
+  variantLabel,
+  variantDisplayName,
   getAvailableCategories,
   getItemsForCategory,
-  getMenuItemById,
+  getProductById,
+  getVariantById,
+  getVariantByCode,
   computeCartTotalKobo,
   computeEtaMinutes,
   type CartLine,
+  type ProductWithVariants,
 } from "@/lib/bot/menu-flow";
 import { matchFaq, listFaqTopics } from "@/lib/bot/faq";
 import { initializeTransaction } from "@/lib/paystack/client";
+import { calculateCustomerChargeKobo } from "@/lib/paystack/fees";
+import { isSubscriptionActive } from "@/lib/billing/subscription";
 import {
   greeting,
   FALLBACK,
@@ -24,14 +31,30 @@ import {
   formatEta,
 } from "@/lib/bot/messages";
 import type { IncomingMessage } from "@/lib/whatsapp/webhook-handler";
-import { creds, getState, setState, truncate, RESET_KEYWORDS } from "@/lib/bot/conversation";
+import { creds, getState, setState, truncate, paginateRows, parsePage, RESET_KEYWORDS } from "@/lib/bot/conversation";
 import { handleAdminMessage } from "@/lib/bot/admin-flow";
 
 interface ConversationContext {
   cart?: CartLine[];
   selectedCategory?: string;
-  pendingMenuItemId?: number;
+  pendingProductId?: number;
+  pendingVariantId?: number;
   pendingOrderId?: number;
+  fulfillmentType?: "pickup" | "delivery";
+  deliveryAddress?: string;
+}
+
+const MAIN_MENU_IDS = new Set(["order", "by_code", "track", "faq", "human"]);
+const MAX_QUANTITY = 100;
+
+function productPriceSummary(item: ProductWithVariants, currency: string): string {
+  if (item.variants.length <= 1) {
+    return formatMoney(item.variants[0]?.priceKobo ?? 0, currency);
+  }
+  const prices = item.variants.map((v) => v.priceKobo);
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  return min === max ? `from ${formatMoney(min, currency)}` : `${formatMoney(min, currency)}–${formatMoney(max, currency)}`;
 }
 
 async function getOrCreateCustomer(vendorId: number, phoneNumber: string, name?: string) {
@@ -42,19 +65,28 @@ async function getOrCreateCustomer(vendorId: number, phoneNumber: string, name?:
     .limit(1);
   if (existing[0]) return existing[0];
 
-  const inserted = await db.insert(customers).values({ vendorId, phoneNumber, name }).returning();
+  const inserted = await db
+    .insert(customers)
+    .values({ vendorId, phoneNumber, name: name?.slice(0, 120) })
+    .returning();
   return inserted[0]!;
 }
 
 async function sendMainMenu(vendor: Vendor, to: string): Promise<void> {
+  const orderRow =
+    vendor.businessType === "goods"
+      ? { id: "order", title: "🛍️ Shop", description: "Browse and order" }
+      : { id: "order", title: "🌯 Order food", description: "Browse the menu and order" };
+
   await sendInteractiveList(creds(vendor), to, {
-    bodyText: greeting(vendor.businessName, vendor.greetingMessage),
+    bodyText: greeting(vendor.businessName, vendor.greetingMessage, vendor.businessType),
     buttonLabel: "Choose an option",
     sections: [
       {
         title: "Main menu",
         rows: [
-          { id: "order", title: "🌯 Order food", description: "Browse the menu and order" },
+          orderRow,
+          { id: "by_code", title: "🔎 Order by code", description: "Have an item code? Enter it directly" },
           { id: "track", title: "📦 Track my order", description: "Check your order status" },
           { id: "faq", title: "❓ FAQ", description: "Hours, location, and more" },
           { id: "human", title: "🙋 Talk to someone", description: "Chat with our team" },
@@ -64,10 +96,10 @@ async function sendMainMenu(vendor: Vendor, to: string): Promise<void> {
   });
 }
 
-async function sendCategoryList(vendor: Vendor, to: string): Promise<void> {
+async function sendCategoryList(vendor: Vendor, to: string, page = 0): Promise<void> {
   const categories = await getAvailableCategories(vendor.id);
   if (categories.length === 0) {
-    await sendText(creds(vendor), to, "Sorry, the menu is empty right now. Please check back soon!");
+    await sendText(creds(vendor), to, "Sorry, nothing's available right now. Please check back soon!");
     return;
   }
   await sendInteractiveList(creds(vendor), to, {
@@ -76,38 +108,100 @@ async function sendCategoryList(vendor: Vendor, to: string): Promise<void> {
     sections: [
       {
         title: "Categories",
-        rows: categories.map((c) => ({
-          id: `cat_${c}`,
-          title: CATEGORY_LABELS[c],
-        })),
+        rows: paginateRows(
+          categories.map((c) => ({ id: `cat_${c}`, title: categoryLabel(c) })),
+          page
+        ),
       },
     ],
   });
 }
 
-async function sendItemList(vendor: Vendor, to: string, category: string): Promise<void> {
-  const items = await getItemsForCategory(vendor.id, category as "shawarma" | "pastry" | "drink");
+async function sendItemList(vendor: Vendor, to: string, category: string, page = 0): Promise<void> {
+  const items = await getItemsForCategory(vendor.id, category);
   if (items.length === 0) {
     await sendText(creds(vendor), to, "No items available in that category right now.");
     return;
   }
   await sendInteractiveList(creds(vendor), to, {
-    bodyText: `${CATEGORY_LABELS[category as keyof typeof CATEGORY_LABELS]} — pick an item:`,
+    bodyText: `${categoryLabel(category)} — pick an item:`,
     buttonLabel: "Pick an item",
     sections: [
       {
-        title: CATEGORY_LABELS[category as keyof typeof CATEGORY_LABELS],
-        rows: items.map((item) => ({
-          id: `item_${item.id}`,
-          title: truncate(item.name, 24),
-          description: truncate(
-            `${formatMoney(item.priceKobo, vendor.currency)} · ready in ~${formatEta(item.prepMinutes)}`,
-            72
-          ),
-        })),
+        title: truncate(categoryLabel(category), 24),
+        rows: paginateRows(
+          items.map((item) => ({
+            id: `item_${item.id}`,
+            title: truncate(item.name, 24),
+            description: truncate(
+              item.variants.length <= 1
+                ? `${productPriceSummary(item, vendor.currency)} · ready in ~${formatEta(item.variants[0]?.prepMinutes ?? 0)}`
+                : `${productPriceSummary(item, vendor.currency)} · ${item.variants.length} options`,
+              72
+            ),
+          })),
+          page
+        ),
       },
     ],
   });
+}
+
+async function sendVariantList(vendor: Vendor, to: string, product: ProductWithVariants, page = 0): Promise<void> {
+  const available = product.variants.filter((v) => v.isAvailable);
+  await sendInteractiveList(creds(vendor), to, {
+    bodyText: `${product.name} — pick an option:`,
+    buttonLabel: "Pick an option",
+    sections: [
+      {
+        title: truncate(product.name, 24),
+        rows: paginateRows(
+          available.map((v) => ({
+            id: `variant_${v.id}`,
+            title: truncate(variantLabel(v) || product.name, 24),
+            description: truncate(`${formatMoney(v.priceKobo, vendor.currency)} · ready in ~${formatEta(v.prepMinutes)}`, 72),
+          })),
+          page
+        ),
+      },
+    ],
+  });
+}
+
+/**
+ * Looks up a typed code (see schema.ts productVariants.sku) and, if it
+ * matches an available item, jumps straight to quantity selection — the
+ * shortcut that makes it possible to order something the customer only saw
+ * as a photo elsewhere (the bot itself can't display images), labeled with
+ * this code. Returns false (and sends nothing) when the code doesn't match,
+ * so callers can show their own "not found" message.
+ */
+async function tryOrderByCode(
+  vendor: Vendor,
+  phone: string,
+  context: ConversationContext,
+  rawCode: string
+): Promise<boolean> {
+  const variant = await getVariantByCode(vendor.id, rawCode);
+  if (!variant || !variant.isAvailable) return false;
+
+  await setState(vendor.id, phone, "awaiting_quantity", {
+    ...context,
+    pendingProductId: variant.productId,
+    pendingVariantId: variant.id,
+  });
+  await sendInteractiveButtons(
+    creds(vendor),
+    phone,
+    `How many "${variantDisplayName(variant.productName, variant)}" would you like?`,
+    [
+      { id: "qty_1", title: "1" },
+      { id: "qty_2", title: "2" },
+      { id: "qty_3", title: "3" },
+    ]
+  );
+  await sendText(creds(vendor), phone, "(You can also just type a number, e.g. 5)");
+  return true;
 }
 
 async function sendCartReview(vendor: Vendor, to: string, cart: CartLine[]): Promise<void> {
@@ -157,17 +251,22 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
 
   if (lower === "cancel") {
     if (context.pendingOrderId) {
+      // Only an unpaid order can be cancelled from chat.
       await db
         .update(orders)
         .set({ status: "cancelled", updatedAt: new Date() })
-        .where(eq(orders.id, context.pendingOrderId));
+        .where(and(eq(orders.id, context.pendingOrderId), eq(orders.status, "awaiting_payment")));
     }
     await setState(vendor.id, phone, "main_menu", {});
     await sendText(creds(vendor), phone, ORDER_CANCELLED);
     return;
   }
 
-  switch (state.step) {
+  // Old messages stay tappable in WhatsApp, so a main-menu choice works from
+  // any step (except mid-payment, where it would silently abandon the order).
+  const step = MAIN_MENU_IDS.has(text) && state.step !== "awaiting_payment" ? "main_menu" : state.step;
+
+  switch (step) {
     case "idle": {
       await setState(vendor.id, phone, "main_menu", {});
       await sendMainMenu(vendor, phone);
@@ -178,6 +277,9 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
       if (text === "order") {
         await setState(vendor.id, phone, "browsing_category", { cart: [] });
         await sendCategoryList(vendor, phone);
+      } else if (text === "by_code") {
+        await setState(vendor.id, phone, "awaiting_item_code", {});
+        await sendText(creds(vendor), phone, "What's the item code?");
       } else if (text === "track") {
         await handleTrackOrder(vendor, phone, customer.id);
       } else if (text === "faq") {
@@ -189,6 +291,13 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
         await sendText(creds(vendor), phone, topicList);
       } else if (text === "human") {
         await sendText(creds(vendor), phone, HUMAN_HANDOFF);
+        await sendText(
+          creds(vendor),
+          vendor.adminPhone,
+          `🙋 ${msg.contactName ?? "A customer"} (+${phone}) is asking to talk to someone. Reply to them directly: https://wa.me/${phone}`
+        ).catch((err) => console.error("Failed to forward handoff request to vendor", err));
+      } else if (await tryOrderByCode(vendor, phone, context, text)) {
+        // A customer typed a code straight from the main menu (e.g. read off a photo caption) — handled inside tryOrderByCode.
       } else {
         await sendText(creds(vendor), phone, FALLBACK);
         await sendMainMenu(vendor, phone);
@@ -196,8 +305,18 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
       return;
     }
 
+    case "awaiting_item_code": {
+      if (!(await tryOrderByCode(vendor, phone, context, text))) {
+        await sendText(creds(vendor), phone, `No item found with code "${text}". Check it and try again, or type "menu" to browse instead.`);
+      }
+      return;
+    }
+
     case "browsing_category": {
-      if (text.startsWith("cat_")) {
+      const categoryPage = parsePage(text);
+      if (categoryPage !== null) {
+        await sendCategoryList(vendor, phone, categoryPage);
+      } else if (text.startsWith("cat_")) {
         const category = text.slice(4);
         await setState(vendor.id, phone, "browsing_item", { ...context, selectedCategory: category });
         await sendItemList(vendor, phone, category);
@@ -209,17 +328,31 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
     }
 
     case "browsing_item": {
-      if (text.startsWith("item_")) {
-        const itemId = Number(text.slice(5));
-        const item = await getMenuItemById(vendor.id, itemId);
-        if (!item) {
+      const itemPage = parsePage(text);
+      if (itemPage !== null && context.selectedCategory) {
+        await sendItemList(vendor, phone, context.selectedCategory, itemPage);
+      } else if (text.startsWith("item_")) {
+        const productId = Number(text.slice(5));
+        const product = await getProductById(vendor.id, productId);
+        const available = product?.variants.filter((v) => v.isAvailable) ?? [];
+        if (!product || !product.isAvailable || available.length === 0) {
           await sendText(creds(vendor), phone, "That item isn't available anymore.");
           await sendCategoryList(vendor, phone);
           await setState(vendor.id, phone, "browsing_category", { ...context, cart: context.cart ?? [] });
           return;
         }
-        await setState(vendor.id, phone, "awaiting_quantity", { ...context, pendingMenuItemId: itemId });
-        await sendInteractiveButtons(creds(vendor), phone, `How many "${item.name}" would you like?`, [
+        if (available.length > 1) {
+          await setState(vendor.id, phone, "browsing_variant", { ...context, pendingProductId: productId });
+          await sendVariantList(vendor, phone, product);
+          return;
+        }
+        const onlyVariant = available[0]!;
+        await setState(vendor.id, phone, "awaiting_quantity", {
+          ...context,
+          pendingProductId: productId,
+          pendingVariantId: onlyVariant.id,
+        });
+        await sendInteractiveButtons(creds(vendor), phone, `How many "${product.name}" would you like?`, [
           { id: "qty_1", title: "1" },
           { id: "qty_2", title: "2" },
           { id: "qty_3", title: "3" },
@@ -233,17 +366,63 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
       return;
     }
 
+    case "browsing_variant": {
+      const variantPage = parsePage(text);
+      if (variantPage !== null && context.pendingProductId) {
+        const product = await getProductById(vendor.id, context.pendingProductId);
+        if (product) await sendVariantList(vendor, phone, product, variantPage);
+      } else if (text.startsWith("variant_")) {
+        const variantId = Number(text.slice(8));
+        const variant = await getVariantById(vendor.id, variantId);
+        if (!variant || !variant.isAvailable) {
+          await sendText(creds(vendor), phone, "That option isn't available anymore.");
+          await sendCategoryList(vendor, phone);
+          await setState(vendor.id, phone, "browsing_category", { cart: context.cart ?? [] });
+          return;
+        }
+        await setState(vendor.id, phone, "awaiting_quantity", {
+          ...context,
+          pendingProductId: variant.productId,
+          pendingVariantId: variant.id,
+        });
+        await sendInteractiveButtons(
+          creds(vendor),
+          phone,
+          `How many "${variantDisplayName(variant.productName, variant)}" would you like?`,
+          [
+            { id: "qty_1", title: "1" },
+            { id: "qty_2", title: "2" },
+            { id: "qty_3", title: "3" },
+          ]
+        );
+        await sendText(creds(vendor), phone, "(You can also just type a number, e.g. 5)");
+      } else if (context.pendingProductId) {
+        const product = await getProductById(vendor.id, context.pendingProductId);
+        if (product) {
+          await sendText(creds(vendor), phone, FALLBACK);
+          await sendVariantList(vendor, phone, product);
+          return;
+        }
+        await sendCategoryList(vendor, phone);
+        await setState(vendor.id, phone, "browsing_category", { cart: context.cart ?? [] });
+      } else {
+        await setState(vendor.id, phone, "main_menu", {});
+        await sendMainMenu(vendor, phone);
+      }
+      return;
+    }
+
     case "awaiting_quantity": {
       const match = /^qty_(\d+)$/.exec(text);
       const quantity = match ? Number(match[1]) : Number.parseInt(text, 10);
 
-      if (!context.pendingMenuItemId || !Number.isFinite(quantity) || quantity <= 0) {
+      if (!context.pendingVariantId || !Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_QUANTITY) {
         await sendText(creds(vendor), phone, "Please pick a quantity, or type a number like 2.");
         return;
       }
 
-      const item = await getMenuItemById(vendor.id, context.pendingMenuItemId);
-      if (!item) {
+      const variant = await getVariantById(vendor.id, context.pendingVariantId);
+      if (!variant || !variant.isAvailable) {
         await sendText(creds(vendor), phone, "That item isn't available anymore.");
         await setState(vendor.id, phone, "browsing_category", { cart: context.cart ?? [] });
         await sendCategoryList(vendor, phone);
@@ -251,15 +430,16 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
       }
 
       const cart = [...(context.cart ?? [])];
-      const existingLine = cart.find((l) => l.menuItemId === item.id);
+      const existingLine = cart.find((l) => l.variantId === variant.id);
       if (existingLine) {
         existingLine.quantity += quantity;
       } else {
         cart.push({
-          menuItemId: item.id,
-          name: item.name,
-          unitPriceKobo: item.priceKobo,
-          prepMinutes: item.prepMinutes,
+          variantId: variant.id,
+          productId: variant.productId,
+          name: variantDisplayName(variant.productName, variant),
+          unitPriceKobo: variant.priceKobo,
+          prepMinutes: variant.prepMinutes,
           quantity,
         });
       }
@@ -284,11 +464,49 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
           await sendCategoryList(vendor, phone);
           return;
         }
-        await checkout(vendor, phone, customer.id, cart);
+        if (vendor.offersDelivery) {
+          await setState(vendor.id, phone, "awaiting_fulfillment_choice", { cart });
+          await sendInteractiveButtons(
+            creds(vendor),
+            phone,
+            `Pickup, or delivery? Delivery adds ${formatMoney(vendor.deliveryFeeKobo ?? 0, vendor.currency)}.`,
+            [
+              { id: "fulfill_pickup", title: "🏪 Pickup" },
+              { id: "fulfill_delivery", title: "🚚 Delivery" },
+            ]
+          );
+          return;
+        }
+        await checkout(vendor, phone, customer.id, cart, { fulfillmentType: "pickup" });
       } else {
         await sendText(creds(vendor), phone, FALLBACK);
         await sendCartReview(vendor, phone, cart);
       }
+      return;
+    }
+
+    case "awaiting_fulfillment_choice": {
+      const cart = context.cart ?? [];
+      if (text === "fulfill_pickup") {
+        await checkout(vendor, phone, customer.id, cart, { fulfillmentType: "pickup" });
+        return;
+      }
+      if (text === "fulfill_delivery") {
+        await setState(vendor.id, phone, "awaiting_delivery_address", { cart });
+        await sendText(creds(vendor), phone, "What's the delivery address?");
+        return;
+      }
+      await sendText(creds(vendor), phone, "Please tap Pickup or Delivery.");
+      return;
+    }
+
+    case "awaiting_delivery_address": {
+      const cart = context.cart ?? [];
+      if (!text) {
+        await sendText(creds(vendor), phone, "Please send the delivery address.");
+        return;
+      }
+      await checkout(vendor, phone, customer.id, cart, { fulfillmentType: "delivery", deliveryAddress: text });
       return;
     }
 
@@ -323,8 +541,14 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
   }
 }
 
-async function checkout(vendor: Vendor, phone: string, customerId: number, cart: CartLine[]): Promise<void> {
-  if (!vendor.paystackSecretKey) {
+async function checkout(
+  vendor: Vendor,
+  phone: string,
+  customerId: number,
+  cart: CartLine[],
+  fulfillment: { fulfillmentType: "pickup" | "delivery"; deliveryAddress?: string }
+): Promise<void> {
+  if (!vendor.paystackSubaccountCode) {
     await sendText(
       creds(vendor),
       phone,
@@ -332,32 +556,87 @@ async function checkout(vendor: Vendor, phone: string, customerId: number, cart:
     );
     return;
   }
+  if (!isSubscriptionActive(vendor)) {
+    await sendText(
+      creds(vendor),
+      phone,
+      "Sorry, this vendor's account is temporarily unavailable for new orders. Please check back soon!"
+    );
+    return;
+  }
 
-  const totalKobo = computeCartTotalKobo(cart);
+  // The catalog may have changed since these lines were added to the cart.
+  const current = await Promise.all(cart.map((line) => getVariantById(vendor.id, line.variantId)));
+  const freshCart = cart.flatMap((line, i) => {
+    const variant = current[i];
+    return variant?.isAvailable ? [{ ...line, unitPriceKobo: variant.priceKobo, prepMinutes: variant.prepMinutes }] : [];
+  });
+  const changed =
+    freshCart.length !== cart.length || freshCart.some((line, i) => line.unitPriceKobo !== cart[i]!.unitPriceKobo);
+  if (changed) {
+    await sendText(creds(vendor), phone, "Some items or prices changed since you added them.");
+    if (freshCart.length === 0) {
+      await setState(vendor.id, phone, "browsing_category", { cart: [] });
+      await sendCategoryList(vendor, phone);
+      return;
+    }
+    await setState(vendor.id, phone, "cart_review", { cart: freshCart });
+    await sendCartReview(vendor, phone, freshCart);
+    return;
+  }
+
+  const subtotalKobo = computeCartTotalKobo(cart);
+  const deliveryFeeKobo = fulfillment.fulfillmentType === "delivery" ? vendor.deliveryFeeKobo ?? 0 : 0;
+  const totalKobo = subtotalKobo + deliveryFeeKobo;
+  const { customerChargeKobo, feeKobo } = calculateCustomerChargeKobo(totalKobo);
 
   const [order] = await db
     .insert(orders)
-    .values({ vendorId: vendor.id, customerId, status: "awaiting_payment", totalKobo })
+    .values({
+      vendorId: vendor.id,
+      customerId,
+      status: "awaiting_payment",
+      fulfillmentType: fulfillment.fulfillmentType,
+      deliveryAddress: fulfillment.deliveryAddress,
+      deliveryFeeKobo,
+      totalKobo,
+      amountChargedKobo: customerChargeKobo,
+    })
     .returning();
   if (!order) throw new Error("Failed to create order");
 
   await db.insert(orderItems).values(
     cart.map((line) => ({
       orderId: order.id,
-      menuItemId: line.menuItemId,
+      productVariantId: line.variantId,
       quantity: line.quantity,
       unitPriceKobo: line.unitPriceKobo,
     }))
   );
 
-  const payment = await initializeTransaction({
-    secretKey: vendor.paystackSecretKey,
-    phoneNumber: phone,
-    amountKobo: totalKobo,
-    orderId: order.id,
-    currency: vendor.currency,
-    callbackUrl: process.env.SITE_URL ? `${process.env.SITE_URL}/order-confirmed` : undefined,
-  });
+  const platformSecretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (!platformSecretKey) throw new Error("PAYSTACK_SECRET_KEY is not set");
+
+  let payment;
+  try {
+    payment = await initializeTransaction({
+      secretKey: platformSecretKey,
+      phoneNumber: phone,
+      amountKobo: customerChargeKobo,
+      orderId: order.id,
+      currency: vendor.currency,
+      subaccountCode: vendor.paystackSubaccountCode,
+      bearer: "subaccount",
+      callbackUrl: process.env.SITE_URL ? `${process.env.SITE_URL.replace(/\/$/, "")}/order-confirmed` : undefined,
+    });
+  } catch (err) {
+    console.error(`Failed to initialize payment for order ${order.id}`, err);
+    await db.update(orders).set({ status: "cancelled", updatedAt: new Date() }).where(eq(orders.id, order.id));
+    await setState(vendor.id, phone, "cart_review", { cart });
+    await sendText(creds(vendor), phone, "We couldn't create your payment link just now. Please try checkout again in a moment.");
+    await sendCartReview(vendor, phone, cart);
+    return;
+  }
 
   await db
     .update(orders)
@@ -366,10 +645,19 @@ async function checkout(vendor: Vendor, phone: string, customerId: number, cart:
 
   await setState(vendor.id, phone, "awaiting_payment", { pendingOrderId: order.id });
 
+  const orderLines = cart
+    .map((l) => `${l.quantity}x ${l.name} — ${formatMoney(l.unitPriceKobo * l.quantity, vendor.currency)}`)
+    .join("\n");
+
+  const deliveryLine =
+    fulfillment.fulfillmentType === "delivery"
+      ? `Delivery fee: ${formatMoney(deliveryFeeKobo, vendor.currency)}\nDeliver to: ${fulfillment.deliveryAddress}\n`
+      : "";
+
   await sendText(
     creds(vendor),
     phone,
-    `Almost done! Tap below to pay ${formatMoney(totalKobo, vendor.currency)} securely via Paystack:\n${payment.authorizationUrl}\n\nWe'll message you as soon as payment is confirmed.`
+    `Here's your order #${order.id} — please check it's correct before paying:\n${orderLines}\n\nItems subtotal: ${formatMoney(subtotalKobo, vendor.currency)}\n${deliveryLine}Payment processing fee: ${formatMoney(feeKobo, vendor.currency)}\nTotal to pay: ${formatMoney(customerChargeKobo, vendor.currency)}\n\nTap below to pay exactly ${formatMoney(customerChargeKobo, vendor.currency)} securely via Paystack — that's the order total plus the processing fee, nothing more:\n${payment.authorizationUrl}\n\nWe'll message you as soon as payment is confirmed. Type "cancel" if anything above looks wrong.`
   );
 }
 
@@ -398,7 +686,7 @@ async function handleTrackOrder(vendor: Vendor, phone: string, customerId: numbe
     awaiting_payment: "waiting for payment",
     paid: "confirmed, about to start preparing",
     preparing: "being prepared",
-    ready: "ready for pickup 🎉",
+    ready: order.fulfillmentType === "delivery" ? "packed and on its way 🚚" : "ready for pickup 🎉",
     completed: "completed — thanks for your order",
   };
 

@@ -11,8 +11,14 @@ import {
   unique,
 } from "drizzle-orm/pg-core";
 
-export const menuCategoryValues = ["shawarma", "pastry", "drink"] as const;
-export type MenuCategory = (typeof menuCategoryValues)[number];
+// Suggested categories shown to "food" vendors as quick-picks when adding an
+// item — stored as plain text on products.category either way (see below),
+// so a vendor can also type their own. "goods" vendors always type their own
+// category (Shirts, Shoes, Bags, ...) since there's no sensible fixed list.
+export const FOOD_CATEGORY_SUGGESTIONS = ["Shawarma", "Pasta", "Grill", "Rice", "Pastry", "Drink", "Other"] as const;
+
+export const businessTypeValues = ["food", "goods"] as const;
+export type BusinessType = (typeof businessTypeValues)[number];
 
 export const orderStatusValues = [
   "cart",
@@ -31,8 +37,12 @@ export const conversationStepValues = [
   "main_menu",
   "browsing_category",
   "browsing_item",
+  "browsing_variant",
+  "awaiting_item_code",
   "awaiting_quantity",
   "cart_review",
+  "awaiting_fulfillment_choice",
+  "awaiting_delivery_address",
   "awaiting_payment",
   "faq",
   // admin flow — reached only when the sender's number matches vendors.adminPhone
@@ -40,9 +50,13 @@ export const conversationStepValues = [
   "admin_orders_list",
   "admin_order_detail",
   "admin_menu_list",
+  "admin_confirming_sample_menu",
   "admin_adding_item_name",
   "admin_adding_item_category",
+  "admin_item_has_variants",
+  "admin_item_variant_entry",
   "admin_adding_item_price",
+  "admin_adding_item_code",
   "admin_adding_item_prep",
   "admin_item_detail",
   "admin_faq_list",
@@ -51,16 +65,23 @@ export const conversationStepValues = [
   "admin_adding_faq_keywords",
   "admin_faq_detail",
   "admin_settings_menu",
-  "admin_awaiting_paystack_key",
+  "admin_awaiting_delivery_fee",
+  "admin_awaiting_bank_choice",
+  "admin_awaiting_bank_search",
+  "admin_awaiting_account_number",
+  "admin_confirming_bank_account",
   "admin_awaiting_greeting",
   "admin_awaiting_currency",
+  "admin_billing_menu",
+  "admin_awaiting_coupon_code",
 ] as const;
 export type ConversationStep = (typeof conversationStepValues)[number];
 
 /**
- * One row per shawarma/pastry seller on the platform. Everything else
- * (menu, orders, conversation state, FAQs) is scoped to a vendorId so the
- * same deployment can serve any number of independent sellers.
+ * One row per independent seller on the platform — food vendors, clothing/
+ * goods vendors, or any future `businessType`. Everything else (catalog,
+ * orders, conversation state, FAQs) is scoped to a vendorId so the same
+ * deployment can serve any number of independent sellers of any type.
  *
  * WhatsApp app-level secrets (WHATSAPP_APP_SECRET / WHATSAPP_VERIFY_TOKEN)
  * stay as platform env vars, not per-vendor columns, because they belong to
@@ -78,38 +99,186 @@ export type ConversationStep = (typeof conversationStepValues)[number];
  * the moment they register (via the platform's WhatsApp number) and the
  * moment the operator links their number (see src/lib/bot/platform.ts) —
  * during that window they simply can't be messaged yet.
+ *
+ * Payments run through ONE platform-level Paystack account (PAYSTACK_SECRET_KEY),
+ * not a key per vendor: each vendor is a Paystack **subaccount** under that
+ * account (created via src/lib/paystack/client.ts createSubaccount), needing
+ * only their settlement bank + account number — no vendor-side Paystack
+ * signup at all. `paystackSubaccountCode` is what checkout splits payment to;
+ * `percentage_charge` on that subaccount is 0, so the vendor's subaccount
+ * receives the full order amount (see src/lib/bot/messages.ts calculateCustomerChargeKobo
+ * for how Paystack's own processing fee is passed on to the customer instead
+ * of eaten by either side). `paystackSecretKey` is kept only for any
+ * already-linked vendor still on the old per-vendor-key model.
+ *
+ * Platform revenue is a separate flat subscription (see src/lib/billing/subscription.ts),
+ * charged to the platform's own Paystack account — unrelated to subaccount splits.
  */
 export const vendors = pgTable("vendors", {
   id: serial("id").primaryKey(),
   slug: varchar("slug", { length: 60 }).notNull().unique(),
   businessName: varchar("business_name", { length: 120 }).notNull(),
+  // Picked at registration (see src/lib/bot/platform.ts) — drives which
+  // catalog UX the vendor's admin flow uses (src/lib/bot/menu-flow.ts):
+  // "food" items are single-variant with a suggested category list; "goods"
+  // items can have multiple variants (size/color/etc.) with their own price
+  // and stock, each with an auto-generated SKU code.
+  businessType: varchar("business_type", { length: 20 }).notNull().$type<BusinessType>().default("food"),
   adminPhone: varchar("admin_phone", { length: 20 }).notNull().unique(),
   currency: varchar("currency", { length: 3 }).notNull().default("NGN"),
   timezone: varchar("timezone", { length: 60 }).notNull().default("Africa/Lagos"),
   whatsappPhoneNumberId: varchar("whatsapp_phone_number_id", { length: 60 }).unique(),
   whatsappToken: text("whatsapp_token"),
+  // Collected at registration so the operator knows up front what number to
+  // add in Meta, and the vendor is warned early that it must be either fresh
+  // (never used on WhatsApp) or one they're willing to migrate/delete off
+  // regular WhatsApp — Meta rejects adding a number still active elsewhere.
+  intendedWhatsappNumber: varchar("intended_whatsapp_number", { length: 20 }),
+  // Captured once at registration (see platform.ts awaiting_referral_code) —
+  // which creator/affiliate sent this vendor, if any. See `affiliates` and
+  // `affiliateCredits` below for how this turns into money owed.
+  referralCode: varchar("referral_code", { length: 30 }),
   paystackSecretKey: text("paystack_secret_key"),
+  paystackSubaccountCode: varchar("paystack_subaccount_code", { length: 60 }),
+  settlementBankCode: varchar("settlement_bank_code", { length: 10 }),
+  settlementBankName: varchar("settlement_bank_name", { length: 120 }),
+  settlementAccountNumber: varchar("settlement_account_number", { length: 20 }),
+  settlementAccountName: varchar("settlement_account_name", { length: 120 }),
   greetingMessage: text("greeting_message"),
+  // Flat-rate delivery, opt-in per vendor (see src/lib/bot/admin-flow.ts Settings
+  // → Delivery). When off, checkout is pickup-only exactly as before — this is
+  // purely additive. deliveryFeeKobo is added to the order total (it's the
+  // vendor's own logistics cost, not a platform fee) and settles to them same
+  // as everything else via their subaccount.
+  offersDelivery: boolean("offers_delivery").notNull().default(false),
+  deliveryFeeKobo: integer("delivery_fee_kobo"),
   isActive: boolean("is_active").notNull().default(true),
+  subscriptionExpiresAt: timestamp("subscription_expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const menuItems = pgTable("menu_items", {
+/** Launch promo codes — each redeemable a fixed number of times for N free subscription months. */
+export const coupons = pgTable("coupons", {
+  code: varchar("code", { length: 30 }).primaryKey(),
+  freeMonths: integer("free_months").notNull().default(2),
+  maxRedemptions: integer("max_redemptions").notNull().default(1),
+  redemptionCount: integer("redemption_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const couponRedemptions = pgTable(
+  "coupon_redemptions",
+  {
+    id: serial("id").primaryKey(),
+    couponCode: varchar("coupon_code", { length: 30 })
+      .notNull()
+      .references(() => coupons.code),
+    vendorId: integer("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    redeemedAt: timestamp("redeemed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.couponCode, table.vendorId)]
+);
+
+/** A content creator/influencer's referral code — see src/lib/billing/affiliates.ts. */
+export const affiliates = pgTable("affiliates", {
+  code: varchar("code", { length: 30 }).primaryKey(),
+  name: varchar("name", { length: 120 }).notNull(),
+  phone: varchar("phone", { length: 20 }),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Money owed to a creator for one vendor they referred — created only once
+ * a vendor actually goes live (see platform.ts "link" command), not at
+ * registration, so it can't be farmed by sign-ups that never become real
+ * shops. The operator pays creators manually (bank transfer, however they
+ * normally would) and marks a credit "paid" afterward — this is a ledger,
+ * not an automated payout.
+ */
+export const affiliateCredits = pgTable(
+  "affiliate_credits",
+  {
+    id: serial("id").primaryKey(),
+    affiliateCode: varchar("affiliate_code", { length: 30 })
+      .notNull()
+      .references(() => affiliates.code),
+    vendorId: integer("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    amountKobo: integer("amount_kobo").notNull(),
+    status: varchar("status", { length: 10 }).notNull().default("pending").$type<"pending" | "paid">(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+  },
+  // One credit per vendor, ever — a vendor can only be "successfully onboarded" once.
+  (table) => [unique().on(table.vendorId)]
+);
+
+/**
+ * A sellable thing a vendor offers — "Beef Shawarma", "Classic T-Shirt". Every
+ * product has one or more `productVariants` (below); a plain food item with
+ * no real variations still gets exactly one variant row (attributes: {}), so
+ * browsing/cart/checkout code never has to special-case "has variants or
+ * not" — it always operates on variants.
+ */
+export const products = pgTable("products", {
   id: serial("id").primaryKey(),
   vendorId: integer("vendor_id")
     .notNull()
     .references(() => vendors.id, { onDelete: "cascade" }),
   name: varchar("name", { length: 120 }).notNull(),
-  category: varchar("category", { length: 20 }).notNull().$type<MenuCategory>(),
+  // Free text, not a fixed enum — food vendors get suggested picks
+  // (FOOD_CATEGORY_SUGGESTIONS) but can type their own; goods vendors always
+  // type their own (Shirts, Shoes, Bags, ...).
+  category: varchar("category", { length: 60 }).notNull(),
   description: text("description").notNull().default(""),
-  priceKobo: integer("price_kobo").notNull(),
-  prepMinutes: integer("prep_minutes").notNull(),
   imageUrl: text("image_url"),
   isAvailable: boolean("is_available").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * One buyable option of a product — for food, the product's only variant
+ * (attributes: {}); for goods, one per size/color/etc. combination, each
+ * with its own price and stock. `sku` is a short code — either typed by the
+ * vendor themselves, or auto-generated from the product name + variant label
+ * (see menu-flow.ts generateSku) so it's recognizable on sight ("TSHIRT-BLU-M"),
+ * not a random string. Customers can type this code directly to order an item
+ * without browsing — useful since the bot can't show photos, so a vendor
+ * posts pictures elsewhere (WhatsApp Status, a physical tag) labeled with
+ * the code. `vendorId` is denormalized from products so codes are scoped
+ * and looked up per-vendor without a join, and the same code text can be
+ * reused by two different vendors.
+ */
+export const productVariants = pgTable(
+  "product_variants",
+  {
+    id: serial("id").primaryKey(),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    vendorId: integer("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    sku: varchar("sku", { length: 40 }).notNull(),
+    // e.g. {"label": "Medium / Blue"} — free-form, not a fixed size/color schema.
+    attributes: jsonb("attributes").notNull().default({}),
+    priceKobo: integer("price_kobo").notNull(),
+    prepMinutes: integer("prep_minutes").notNull(),
+    // null = not stock-tracked (typical for food); a number = goods inventory,
+    // decremented isn't automated yet — vendors manage availability via isAvailable.
+    stockQuantity: integer("stock_quantity"),
+    isAvailable: boolean("is_available").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.vendorId, table.sku)]
+);
 
 export const customers = pgTable(
   "customers",
@@ -134,7 +303,14 @@ export const orders = pgTable("orders", {
     .notNull()
     .references(() => customers.id),
   status: varchar("status", { length: 20 }).notNull().$type<OrderStatus>().default("cart"),
+  fulfillmentType: varchar("fulfillment_type", { length: 10 }).notNull().default("pickup"),
+  deliveryAddress: text("delivery_address"),
+  deliveryFeeKobo: integer("delivery_fee_kobo").notNull().default(0),
   totalKobo: integer("total_kobo").notNull().default(0),
+  // What the customer was actually told to pay (totalKobo + Paystack's processing
+  // fee, see paystack/fees.ts) — checked against the real paid amount at webhook
+  // time so a short/tampered payment can never silently get marked "paid".
+  amountChargedKobo: integer("amount_charged_kobo"),
   paystackReference: varchar("paystack_reference", { length: 100 }),
   estimatedReadyAt: timestamp("estimated_ready_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -146,9 +322,9 @@ export const orderItems = pgTable("order_items", {
   orderId: integer("order_id")
     .notNull()
     .references(() => orders.id, { onDelete: "cascade" }),
-  menuItemId: integer("menu_item_id")
+  productVariantId: integer("product_variant_id")
     .notNull()
-    .references(() => menuItems.id),
+    .references(() => productVariants.id),
   quantity: integer("quantity").notNull(),
   unitPriceKobo: integer("unit_price_kobo").notNull(),
 });
@@ -160,7 +336,7 @@ export const conversationState = pgTable(
       .notNull()
       .references(() => vendors.id, { onDelete: "cascade" }),
     phoneNumber: varchar("phone_number", { length: 20 }).notNull(),
-    step: varchar("step", { length: 30 }).notNull().$type<ConversationStep>().default("idle"),
+    step: varchar("step", { length: 40 }).notNull().$type<ConversationStep>().default("idle"),
     context: jsonb("context").notNull().default({}),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

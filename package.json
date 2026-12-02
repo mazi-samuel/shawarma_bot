@@ -8,9 +8,11 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "test:e2e": "node scripts/e2e.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/lib/db/migrate.ts",
     "db:seed": "tsx seed/menu-seed.ts",
+    "db:coupons": "tsx scripts/create-launch-coupons.ts",
     "mock:whatsapp": "node scripts/mocks/mock-whatsapp-graph.js",
     "mock:paystack": "node scripts/mocks/mock-paystack.js"
   },

@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "amount_charged_kobo" integer;

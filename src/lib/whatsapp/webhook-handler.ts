@@ -17,6 +17,11 @@ interface WhatsAppWebhookPayload {
       value?: {
         metadata?: { phone_number_id?: string };
         contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
+        statuses?: Array<{
+          status: string;
+          recipient_id?: string;
+          errors?: Array<{ code?: number; title?: string }>;
+        }>;
         messages?: Array<{
           from: string;
           id: string;
@@ -95,4 +100,12 @@ export function parseIncomingBatches(payload: WhatsAppWebhookPayload): IncomingB
   }
 
   return batches;
+}
+
+export function parseDeliveryFailures(payload: WhatsAppWebhookPayload): string[] {
+  return (payload.entry ?? [])
+    .flatMap((e) => e.changes ?? [])
+    .flatMap((c) => c.value?.statuses ?? [])
+    .filter((s) => s.status === "failed")
+    .map((s) => `to ${s.recipient_id}: ${(s.errors ?? []).map((e) => `${e.code} ${e.title}`).join("; ")}`);
 }

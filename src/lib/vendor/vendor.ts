@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { vendors } from "@/lib/db/schema";
+import { vendors, type BusinessType } from "@/lib/db/schema";
 
 export type Vendor = typeof vendors.$inferSelect;
 
@@ -43,6 +43,7 @@ export interface CreateVendorInput {
   slug: string;
   adminPhone: string;
   currency?: string;
+  businessType: BusinessType;
 }
 
 /** Creates a vendor with no WhatsApp number yet — see linkVendorWhatsapp. */
@@ -54,6 +55,7 @@ export async function createVendor(input: CreateVendorInput): Promise<Vendor> {
       slug: input.slug,
       adminPhone: input.adminPhone,
       currency: input.currency ?? "NGN",
+      businessType: input.businessType,
     })
     .returning();
 
@@ -85,12 +87,60 @@ export async function linkVendorWhatsapp(
 export async function updateVendorSettings(
   vendorId: number,
   patch: Partial<
-    Pick<Vendor, "paystackSecretKey" | "greetingMessage" | "currency" | "businessName" | "isActive">
+    Pick<
+      Vendor,
+      "paystackSecretKey" | "greetingMessage" | "currency" | "businessName" | "isActive" | "offersDelivery" | "deliveryFeeKobo"
+    >
   >
 ): Promise<Vendor | undefined> {
   const [updated] = await db
     .update(vendors)
     .set({ ...patch, updatedAt: new Date() })
+    .where(eq(vendors.id, vendorId))
+    .returning();
+  return updated;
+}
+
+/** Records which number the vendor wants as their customer-facing WhatsApp number, ahead of the operator actually adding it in Meta. */
+export async function setIntendedWhatsappNumber(slug: string, number: string): Promise<Vendor | undefined> {
+  const [updated] = await db
+    .update(vendors)
+    .set({ intendedWhatsappNumber: number, updatedAt: new Date() })
+    .where(eq(vendors.slug, slug))
+    .returning();
+  return updated;
+}
+
+export async function setVendorReferralCode(slug: string, code: string): Promise<Vendor | undefined> {
+  const [updated] = await db
+    .update(vendors)
+    .set({ referralCode: code, updatedAt: new Date() })
+    .where(eq(vendors.slug, slug))
+    .returning();
+  return updated;
+}
+
+/** Links a vendor to a freshly-created Paystack subaccount — see schema.ts on the vendors table for why this replaces a per-vendor Paystack key. */
+export async function linkVendorSubaccount(
+  vendorId: number,
+  details: {
+    subaccountCode: string;
+    bankCode: string;
+    bankName: string;
+    accountNumber: string;
+    accountName: string;
+  }
+): Promise<Vendor | undefined> {
+  const [updated] = await db
+    .update(vendors)
+    .set({
+      paystackSubaccountCode: details.subaccountCode,
+      settlementBankCode: details.bankCode,
+      settlementBankName: details.bankName,
+      settlementAccountNumber: details.accountNumber,
+      settlementAccountName: details.accountName,
+      updatedAt: new Date(),
+    })
     .where(eq(vendors.id, vendorId))
     .returning();
   return updated;

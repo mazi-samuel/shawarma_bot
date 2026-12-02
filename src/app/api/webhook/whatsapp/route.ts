@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { processedMessages } from "@/lib/db/schema";
-import { verifySignature, parseIncomingBatches } from "@/lib/whatsapp/webhook-handler";
+import { verifySignature, parseIncomingBatches, parseDeliveryFailures } from "@/lib/whatsapp/webhook-handler";
 import { handleIncomingMessage } from "@/lib/bot/state-machine";
 import { handlePlatformMessage } from "@/lib/bot/platform";
 import { getVendorByWhatsappPhoneNumberId } from "@/lib/vendor/vendor";
+import { sendText } from "@/lib/whatsapp/client";
 
 // One shared Meta App serves every vendor on the platform — each vendor's
 // WhatsApp number is added as a phone number under this single app, so
@@ -40,7 +41,16 @@ export async function POST(req: NextRequest) {
     return new NextResponse("Invalid signature", { status: 401 });
   }
 
-  const payload = JSON.parse(rawBody);
+  let payload;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return new NextResponse("Invalid JSON", { status: 400 });
+  }
+  // Meta reports many send failures (e.g. outside the 24h window) only here.
+  for (const failure of parseDeliveryFailures(payload)) {
+    console.error("WhatsApp delivery failed:", failure);
+  }
   const batches = parseIncomingBatches(payload);
 
   for (const batch of batches) {
@@ -70,6 +80,15 @@ export async function POST(req: NextRequest) {
         }
       } catch (err) {
         console.error("Failed to process WhatsApp message", msg.messageId, err);
+        // Don't leave the sender staring at silence.
+        const token = isPlatformNumber ? process.env.PLATFORM_WHATSAPP_TOKEN : vendor?.whatsappToken;
+        if (token) {
+          await sendText(
+            { phoneNumberId: batch.phoneNumberId, token },
+            msg.from,
+            `Sorry, something went wrong on our side. Please try that again, or type "${isPlatformNumber ? "hi" : "menu"}" to start over.`
+          ).catch(() => {});
+        }
       }
     }
   }

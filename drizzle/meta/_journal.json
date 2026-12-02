@@ -8,6 +8,62 @@
       "when": 1788869002080,
       "tag": "0000_yellow_caretaker",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1789037771684,
+      "tag": "0001_illegal_wolf_cub",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1789107711992,
+      "tag": "0002_lucky_onslaught",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1789189895875,
+      "tag": "0003_broken_exodus",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1789193857897,
+      "tag": "0004_catalog_redesign",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1789196193823,
+      "tag": "0005_widen_step_column",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1789201732055,
+      "tag": "0006_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1791362526023,
+      "tag": "0007_item_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1791364536219,
+      "tag": "0008_affiliates",
+      "breakpoints": true
     }
   ]
 }

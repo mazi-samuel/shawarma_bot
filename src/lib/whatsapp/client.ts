@@ -31,12 +31,57 @@ async function callGraphApi(
   }
 }
 
+// Hard limits of the Cloud API. Exceeding any one of them makes Meta reject the
+// WHOLE message (error 131009), so the user sees nothing — every outbound
+// message is clamped here rather than trusting each call site to remember.
+export const LIMITS = {
+  textBody: 4096,
+  buttonBody: 1024,
+  listBody: 4096,
+  header: 60,
+  footer: 60,
+  listButton: 20,
+  sectionTitle: 24,
+  rowTitle: 24,
+  rowDescription: 72,
+  rows: 10,
+  buttons: 3,
+  buttonTitle: 20,
+} as const;
+
+/** Shortens to `max` UTF-16 units without splitting an emoji in half. */
+function clamp(str: string, max: number): string {
+  if (str.length <= max) return str;
+  let out = "";
+  for (const char of str) {
+    if (out.length + char.length > max - 1) break;
+    out += char;
+  }
+  return `${out}…`;
+}
+
+/** Splits long text on line breaks so nothing is lost to the per-message cap. */
+function chunkText(body: string, max: number): string[] {
+  const chunks: string[] = [];
+  let rest = body;
+  while (rest.length > max) {
+    const newline = rest.lastIndexOf("\n", max);
+    const cut = newline > 0 ? newline : max;
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n/, "");
+  }
+  chunks.push(rest);
+  return chunks;
+}
+
 export async function sendText(creds: WhatsAppCredentials, to: string, body: string): Promise<void> {
-  await callGraphApi(creds, {
-    to,
-    type: "text",
-    text: { body, preview_url: false },
-  });
+  for (const chunk of chunkText(body, LIMITS.textBody)) {
+    await callGraphApi(creds, {
+      to,
+      type: "text",
+      text: { body: chunk, preview_url: false },
+    });
+  }
 }
 
 export interface ListRow {
@@ -61,25 +106,34 @@ export async function sendInteractiveList(
     sections: ListSection[];
   }
 ): Promise<void> {
+  // The 10-row cap is across all sections combined. Callers paginate (see
+  // bot/conversation.ts paginateRows); this is only the last line of defence.
+  let remaining: number = LIMITS.rows;
+  const sections = opts.sections
+    .map((s) => {
+      const rows = s.rows.slice(0, remaining);
+      if (rows.length < s.rows.length) console.warn(`WhatsApp list truncated to ${LIMITS.rows} rows`);
+      remaining -= rows.length;
+      return {
+        title: clamp(s.title, LIMITS.sectionTitle),
+        rows: rows.map((r) => ({
+          id: r.id,
+          title: clamp(r.title, LIMITS.rowTitle),
+          ...(r.description ? { description: clamp(r.description, LIMITS.rowDescription) } : {}),
+        })),
+      };
+    })
+    .filter((s) => s.rows.length > 0);
+
   await callGraphApi(creds, {
     to,
     type: "interactive",
     interactive: {
       type: "list",
-      ...(opts.headerText ? { header: { type: "text", text: opts.headerText } } : {}),
-      body: { text: opts.bodyText },
-      ...(opts.footerText ? { footer: { text: opts.footerText } } : {}),
-      action: {
-        button: opts.buttonLabel,
-        sections: opts.sections.map((s) => ({
-          title: s.title,
-          rows: s.rows.map((r) => ({
-            id: r.id,
-            title: r.title,
-            ...(r.description ? { description: r.description } : {}),
-          })),
-        })),
-      },
+      ...(opts.headerText ? { header: { type: "text", text: clamp(opts.headerText, LIMITS.header) } } : {}),
+      body: { text: clamp(opts.bodyText, LIMITS.listBody) },
+      ...(opts.footerText ? { footer: { text: clamp(opts.footerText, LIMITS.footer) } } : {}),
+      action: { button: clamp(opts.buttonLabel, LIMITS.listButton), sections },
     },
   });
 }
@@ -95,16 +149,24 @@ export async function sendInteractiveButtons(
   bodyText: string,
   buttons: ReplyButton[]
 ): Promise<void> {
+  // A button message allows far less body text than a plain one, so long
+  // content (a big order, a long FAQ answer) goes out first as normal text.
+  let body = bodyText;
+  if (body.length > LIMITS.buttonBody) {
+    await sendText(creds, to, body);
+    body = "Choose an option:";
+  }
+
   await callGraphApi(creds, {
     to,
     type: "interactive",
     interactive: {
       type: "button",
-      body: { text: bodyText },
+      body: { text: body },
       action: {
-        buttons: buttons.map((b) => ({
+        buttons: buttons.slice(0, LIMITS.buttons).map((b) => ({
           type: "reply",
-          reply: { id: b.id, title: b.title },
+          reply: { id: b.id, title: clamp(b.title, LIMITS.buttonTitle) },
         })),
       },
     },

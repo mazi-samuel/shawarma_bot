@@ -1,0 +1,1 @@
+ALTER TABLE "vendors" ADD COLUMN "intended_whatsapp_number" varchar(20);
