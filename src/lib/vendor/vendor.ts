@@ -89,7 +89,7 @@ export async function updateVendorSettings(
   patch: Partial<
     Pick<
       Vendor,
-      "paystackSecretKey" | "greetingMessage" | "currency" | "businessName" | "isActive" | "offersDelivery" | "deliveryFeeKobo"
+      "paystackSecretKey" | "greetingMessage" | "currency" | "businessName" | "isActive" | "offersDelivery" | "deliveryFeeKobo" | "pickupAddress" | "pickupLat" | "pickupLng" | "deliveryBaseKobo" | "deliveryPerKmKobo"
     >
   >
 ): Promise<Vendor | undefined> {

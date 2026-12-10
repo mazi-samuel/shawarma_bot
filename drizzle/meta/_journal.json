@@ -64,6 +64,20 @@
       "when": 1791364536219,
       "tag": "0008_affiliates",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1791464536219,
+      "tag": "0009_riders",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1791464537219,
+      "tag": "0010_pricing",
+      "breakpoints": true
     }
   ]
 }

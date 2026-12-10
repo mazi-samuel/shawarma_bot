@@ -59,8 +59,10 @@ let counter = 0;
 /** Delivers one inbound message and returns what the bot sent in response. */
 async function send(phoneNumberId, from, input, { id } = {}) {
   const before = (await log()).length;
-  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon)$/.test(input);
-  const message = interactive
+  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_|job_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon|request_rider|set_pickup|set_distance)$/.test(input);
+  const message = input.lat
+    ? { from, id: id ?? `wamid.${++counter}`, type: "location", location: { latitude: input.lat, longitude: input.lng } }
+    : interactive
     ? { from, id: id ?? `wamid.${++counter}`, type: "interactive", interactive: { type: "list_reply", list_reply: { id: input, title: "x" } } }
     : { from, id: id ?? `wamid.${++counter}`, type: "text", text: { body: input } };
   const body = JSON.stringify({
@@ -196,6 +198,25 @@ async function run() {
   expect(await paystackWebhook(subReference), /subscription is now active/, "subscription activated");
   checks++;
   if ((await paystackWebhook(subReference)).length !== 0) throw new Error("duplicate subscription webhook was processed twice");
+  console.log("Pay any amount");
+  await send(V, ADMIN, "menu");
+  expect(await send(V, ADMIN, "billing"), /Daily — ₦1,000.*Monthly — ₦20,000.*sub_topup/, "new prices and pay-any-amount");
+  await send(V, ADMIN, "sub_topup");
+  expect(await send(V, ADMIN, "500"), /at least/, "below one day refused");
+  out = await send(V, ADMIN, "5,500");
+  expect(out, /fake-checkout/, "top-up link");
+  const topUp = dump(out).match(/fake-checkout\/(sub_[\w]+)/)[1];
+  expect(await paystackWebhook(topUp), /5 days added, ₦500 kept as credit/, "5,500 buys 5 days with credit");
+  checks++;
+  if ((await paystackWebhook(topUp)).length !== 0) throw new Error("duplicate top-up applied twice");
+  await send(V, ADMIN, "menu");
+  expect(await send(V, ADMIN, "billing"), /₦500 credit/, "credit shown");
+  await send(V, ADMIN, "sub_topup");
+  out = await send(V, ADMIN, "1500");
+  expect(await paystackWebhook(dump(out).match(/fake-checkout\/(sub_[\w]+)/)[1]), /2 days added\)/, "credit is used up next time");
+
+  await send(V, ADMIN, "menu");
+  await send(V, ADMIN, "billing");
   await send(V, ADMIN, "coupon");
   expect(await send(V, ADMIN, coupon), /Coupon applied/, "coupon redeemed");
 
@@ -273,6 +294,93 @@ async function run() {
   expect(await send(GV, CUSTOMER, rows(out)[0].id), /qty_1/, "variant from page 2");
   await send(GV, CUSTOMER, "qty_1");
   expect(await send(GV, CUSTOMER, "checkout"), /finished setting up payments/, "unready vendor blocks checkout");
+
+  console.log("Rider dispatch");
+  const R1 = "2348055555555";
+  const R2 = "2348066666666";
+  expect(await send(P, OP, `addrider ${R1} Musa Bello`), /Added rider/, "operator adds rider");
+  await send(P, OP, `addrider ${R2} Emeka`);
+  expect(await send(P, OP, "addrider 08055555555 Local"), /country code/, "local-format rider number refused");
+
+  // A fresh delivery order, with the drop-off shared as a location pin.
+  await send(V, CUSTOMER, "menu");
+  await send(V, CUSTOMER, "by_code");
+  await send(V, CUSTOMER, "zobo");
+  await send(V, CUSTOMER, "qty_1");
+  await send(V, CUSTOMER, "checkout");
+  await send(V, CUSTOMER, "fulfill_delivery");
+  out = await send(V, CUSTOMER, { lat: 6.6018, lng: 3.3515 });
+  expect(out, /maps\.google\.com\/\?q=6\.6018,3\.3515/, "location pin accepted as drop-off");
+  await paystackWebhook(dump(out).match(/fake-checkout\/(order_[\w]+)/)[1]);
+
+  await send(V, ADMIN, "menu");
+  out = await send(V, ADMIN, "orders");
+  const orderRow = rows(out)[0].id;
+  expect(await send(V, ADMIN, orderRow), /request_rider/, "order offers a rider request");
+  expect(await send(V, ADMIN, "request_rider"), /Pickup address/, "pickup address required first");
+  await send(V, ADMIN, "menu");
+  await send(V, ADMIN, "settings");
+  await send(V, ADMIN, "set_pickup");
+  expect(await send(V, ADMIN, "5 Awolowo Road, opposite the filling station"), /Pickup address saved/, "pickup saved");
+  await send(V, ADMIN, "menu");
+  await send(V, ADMIN, "orders");
+  await send(V, ADMIN, orderRow);
+  expect(await send(V, ADMIN, "request_rider"), /No riders are free/, "no riders online yet");
+
+  out = await send(P, R1, "online");
+  expect(out, /Awolowo Road.*maps\.google\.com.*job_accept_/, "rider coming online sees the waiting job");
+  const accept = dump(out).match(/job_accept_\d+/)[0];
+  expect(await send(P, R2, "online"), /job_accept_/, "second rider sees it too");
+  expect(await send(V, ADMIN, "request_rider"), /Sent order .* 2 riders/, "offer broadcast");
+  out = await send(P, R1, accept);
+  expect(out, new RegExp(`${CUSTOMER}.*job_picked_.*accepted order.*rider has been assigned`), "accept tells rider, vendor, customer");
+  expect(await send(P, R2, accept), /already took/, "second accept loses");
+  expect(await send(V, ADMIN, "request_rider"), /already has/, "no double dispatch");
+
+  expect(await send(P, R1, "release"), /can no longer take it.*Released.*job_accept_/, "release re-offers");
+  expect(await send(P, R2, accept), /job_picked_/, "other rider takes over");
+  const picked = accept.replace("accept", "picked");
+  const delivered = accept.replace("accept", "delivered");
+  expect(await send(P, R1, picked), /doesn't apply/, "only the assigned rider can progress it");
+  expect(await send(P, R2, delivered), /doesn't apply/, "cannot deliver before pickup");
+  expect(await send(P, R2, picked), /job_delivered_.*on its way/, "picked up");
+  expect(await send(P, R2, "release"), /already picked/, "no release after pickup");
+  expect(await send(P, R2, delivered), /delivered. Thank you.*has been delivered/, "delivered");
+  expect(await send(V, ADMIN, orderRow), /completed/, "delivery completed the order");
+  expect(await send(P, OP, "riders"), /Musa Bello.*Emeka/, "rider list");
+  expect(await send(P, OP, `removerider ${R2}`), /Removed/, "rider removed");
+  expect(await send(P, R2, "online"), /Welcome to OGA MAZI/, "removed rider is no longer treated as one");
+
+  console.log("Distance pricing");
+  await send(V, ADMIN, "menu");
+  await send(V, ADMIN, "settings");
+  expect(await send(V, ADMIN, "set_distance"), /location pin/, "typed pickup is not enough for distance pricing");
+  await send(V, ADMIN, "set_pickup");
+  await send(V, ADMIN, { lat: 6.6, lng: 3.35 });
+  await send(V, ADMIN, "set_distance");
+  expect(await send(V, ADMIN, "1,000 200"), /two amounts/, "bad rates refused");
+  expect(await send(V, ADMIN, "default"), /₦500 \+ ₦150 per km/, "default rates saved");
+
+  const toAddress = async () => {
+    await send(V, CUSTOMER, "menu");
+    await send(V, CUSTOMER, "by_code");
+    await send(V, CUSTOMER, "zobo");
+    await send(V, CUSTOMER, "qty_1");
+    await send(V, CUSTOMER, "checkout");
+    return send(V, CUSTOMER, "fulfill_delivery");
+  };
+  expect(await toAddress(), /location pin.*₦100,000/, "customer is asked for a pin");
+  expect(await send(V, CUSTOMER, { lat: 9.07, lng: 7.4 }), /about \d{3}(\.\d)? km.*fake-checkout/, "long distance is priced, not refused");
+  await send(V, CUSTOMER, "cancel");
+  await toAddress();
+  // 0.045 degrees north is 5.0 km, so 6.5 km by road: 500 + 150 x 6.5 = 1,475, rounded up to 1,480.
+  out = await send(V, CUSTOMER, { lat: 6.645, lng: 3.35 });
+  expect(out, /about 6\.5 km\): ₦1,480/, "fee calculated by distance");
+  await send(V, CUSTOMER, "cancel");
+  await toAddress();
+  out = await send(V, CUSTOMER, "7 Typed Street https://maps.google.com/?q=6.6,3.35");
+  expect(out, /Delivery fee: ₦100,000/, "typed address pays the flat fee");
+  await send(V, CUSTOMER, "cancel");
 
   console.log("Reliability");
   await send(V, CUSTOMER, "menu", { id: "wamid.dup" });

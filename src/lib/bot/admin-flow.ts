@@ -7,6 +7,8 @@ import { sendText, sendInteractiveList, sendInteractiveButtons } from "@/lib/wha
 import { listBanks, resolveAccountNumber, createSubaccount, type Bank } from "@/lib/paystack/client";
 import {
   SUBSCRIPTION_PLANS,
+  DAILY_RATE_KOBO,
+  initializeTopUpPayment,
   isSubscriptionActive,
   initializeSubscriptionPayment,
   redeemCoupon,
@@ -30,6 +32,8 @@ import {
 } from "@/lib/bot/menu-flow";
 import { getAllFaqs, getFaqById, createFaq, deleteFaq } from "@/lib/bot/faq";
 import { notifyCustomerStatusChange } from "@/lib/bot/notify";
+import { distancePricing, DEFAULT_BASE_KOBO, DEFAULT_PER_KM_KOBO } from "@/lib/bot/delivery";
+import { requestRider, getJobForOrder, DISPATCHABLE_ORDER_STATUSES } from "@/lib/bot/dispatch";
 import { formatMoney, formatEta } from "@/lib/bot/messages";
 import {
   creds,
@@ -218,6 +222,10 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
           await sendText(creds(vendor), phone, `Order #${orderId} marked ${action.next}.`);
         }
         await sendOrderDetail(vendor, orderId);
+        return;
+      }
+      if (text === "request_rider") {
+        await sendText(creds(vendor), phone, await requestRider(vendor, orderId));
         return;
       }
       await sendOrderDetail(vendor, orderId);
@@ -661,6 +669,33 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
             },
           ],
         });
+      } else if (text === "set_pickup") {
+        await setState(vendor.id, phone, "admin_awaiting_pickup_address", {});
+        await sendText(
+          creds(vendor),
+          phone,
+          `Where should riders collect orders? Type the address with a landmark, or share your location pin (📎 → Location).`
+        );
+      } else if (text === "set_distance") {
+        if (vendor.pickupLat == null) {
+          await sendText(
+            creds(vendor),
+            phone,
+            `First save your pickup point as a location pin: Settings → Pickup address → 📎 → Location.`
+          );
+          await sendSettingsMenu(vendor);
+          return;
+        }
+        await setState(vendor.id, phone, "admin_awaiting_distance_rates", {});
+        const suggestion =
+          vendor.currency === "NGN"
+            ? ` Or send "default" for ${formatMoney(DEFAULT_BASE_KOBO, "NGN")} base + ${formatMoney(DEFAULT_PER_KM_KOBO, "NGN")} per km.`
+            : "";
+        await sendText(
+          creds(vendor),
+          phone,
+          `Send your base fee and your rate per km in ${vendor.currency}, e.g. "500 150".${suggestion} Send "off" to charge only the flat fee.`
+        );
       } else if (text === "toggle_delivery") {
         if (vendor.offersDelivery) {
           const updated = (await updateVendorSettings(vendor.id, { offersDelivery: false })) ?? vendor;
@@ -677,6 +712,53 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
       } else {
         await sendSettingsMenu(vendor);
       }
+      return;
+    }
+
+    case "admin_awaiting_pickup_address": {
+      if (text.length < 5 || text.length > 300) {
+        await sendText(creds(vendor), phone, "Please send the pickup address (5–300 characters), or share a location pin.");
+        return;
+      }
+      const updated =
+        (await updateVendorSettings(vendor.id, {
+          pickupAddress: text,
+          // A typed address clears the old pin, so distances are never measured from a previous location.
+          pickupLat: msg.location?.latitude ?? null,
+          pickupLng: msg.location?.longitude ?? null,
+        })) ?? vendor;
+      await setState(vendor.id, phone, "admin_settings_menu", {});
+      await sendText(creds(vendor), phone, "✅ Pickup address saved.");
+      await sendSettingsMenu(updated);
+      return;
+    }
+
+    case "admin_awaiting_distance_rates": {
+      let rates: { deliveryBaseKobo: number | null; deliveryPerKmKobo: number | null };
+      if (lower === "off") {
+        rates = { deliveryBaseKobo: null, deliveryPerKmKobo: null };
+      } else if (lower === "default" && vendor.currency === "NGN") {
+        rates = { deliveryBaseKobo: DEFAULT_BASE_KOBO, deliveryPerKmKobo: DEFAULT_PER_KM_KOBO };
+      } else {
+        const parts = text.split(/[\s,;/]+/).filter(Boolean);
+        const base = parts.length === 2 ? parseAmountKobo(parts[0]!) : null;
+        const perKm = parts.length === 2 ? parseAmountKobo(parts[1]!) : null;
+        if (base === null || !perKm) {
+          await sendText(creds(vendor), phone, `Send two amounts without commas inside them, e.g. "500 150", or "off".`);
+          return;
+        }
+        rates = { deliveryBaseKobo: base, deliveryPerKmKobo: perKm };
+      }
+      const updated = (await updateVendorSettings(vendor.id, rates)) ?? vendor;
+      await setState(vendor.id, phone, "admin_settings_menu", {});
+      await sendText(
+        creds(vendor),
+        phone,
+        rates.deliveryPerKmKobo === null
+          ? "✅ Distance pricing off — delivery uses your flat fee."
+          : `✅ Delivery is now ${formatMoney(rates.deliveryBaseKobo!, vendor.currency)} + ${formatMoney(rates.deliveryPerKmKobo, vendor.currency)} per km.${updated.offersDelivery ? " Your flat fee still applies when a customer types an address instead of sharing a pin." : ` Now choose "Turn on delivery" and set a flat fee for typed addresses.`}`
+      );
+      await sendSettingsMenu(updated);
       return;
     }
 
@@ -849,7 +931,36 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
         await sendText(creds(vendor), phone, "Send your coupon code.");
         return;
       }
+      if (text === "sub_topup") {
+        await setState(vendor.id, phone, "admin_awaiting_topup_amount", {});
+        await sendText(
+          creds(vendor),
+          phone,
+          `How much do you want to pay? Every ${formatMoney(DAILY_RATE_KOBO, "NGN")} gives you 1 day — e.g. send 5000 for 5 days. (For a full month, the ${formatMoney(SUBSCRIPTION_PLANS.monthly.amountKobo, "NGN")} Monthly plan is cheaper.)`
+        );
+        return;
+      }
       await sendBillingMenu(vendor);
+      return;
+    }
+
+    case "admin_awaiting_topup_amount": {
+      const amountKobo = parseAmountKobo(text);
+      if (amountKobo === null || amountKobo < DAILY_RATE_KOBO) {
+        await sendText(
+          creds(vendor),
+          phone,
+          `Please send an amount of at least ${formatMoney(DAILY_RATE_KOBO, "NGN")}, or type "menu" to cancel.`
+        );
+        return;
+      }
+      const payment = await initializeTopUpPayment(vendor, amountKobo);
+      await setState(vendor.id, phone, "admin_billing_menu", {});
+      await sendText(
+        creds(vendor),
+        phone,
+        `Tap below to pay ${formatMoney(amountKobo, "NGN")}:\n${payment.authorizationUrl}\n\nWe'll message you here the moment it's confirmed.`
+      );
       return;
     }
 
@@ -1008,9 +1119,24 @@ async function sendOrderDetail(vendor: Vendor, orderId: number): Promise<void> {
       ? `🚚 Delivery to: ${order.deliveryAddress}`
       : "🏪 Pickup";
 
-  const body = `Order #${order.id} — ${order.status}\n${fulfillmentLine}\n${lines}\nTotal: ${formatMoney(order.totalKobo, vendor.currency)}`;
+  const job = order.fulfillmentType === "delivery" ? await getJobForOrder(order.id) : undefined;
+  const riderLine =
+    job?.status === "offered"
+      ? "\n🛵 Waiting for a rider to accept"
+      : job?.riderPhone
+        ? `\n🛵 Rider: +${job.riderPhone} (${job.status.replace("_", " ")})`
+        : "";
+
+  const body = `Order #${order.id} — ${order.status}\n${fulfillmentLine}${riderLine}\n${lines}\nTotal: ${formatMoney(order.totalKobo, vendor.currency)}`;
 
   const buttons = [{ id: "back", title: "⬅️ Back" }];
+  if (
+    order.fulfillmentType === "delivery" &&
+    DISPATCHABLE_ORDER_STATUSES.includes(order.status) &&
+    (!job || job.status === "offered" || job.status === "cancelled")
+  ) {
+    buttons.unshift({ id: "request_rider", title: "🛵 Request rider" });
+  }
   if (action) buttons.unshift({ id: "advance", title: action.label });
 
   await sendInteractiveButtons(creds(vendor), vendor.adminPhone, body, buttons);
@@ -1163,6 +1289,7 @@ async function sendFaqDetail(vendor: Vendor, faqId: number): Promise<void> {
 }
 
 async function sendSettingsMenu(vendor: Vendor): Promise<void> {
+  const pricing = distancePricing(vendor);
   const summary = [
     `Business: ${vendor.businessName}`,
     `Currency: ${vendor.currency}`,
@@ -1173,6 +1300,8 @@ async function sendSettingsMenu(vendor: Vendor): Promise<void> {
     }`,
     `Greeting: ${vendor.greetingMessage ? "custom" : "default"}`,
     `Delivery: ${vendor.offersDelivery ? `✅ ${formatMoney(vendor.deliveryFeeKobo ?? 0, vendor.currency)} flat fee` : "❌ pickup only"}`,
+    `Rider pickup: ${vendor.pickupAddress ?? "not set"}`,
+    `Distance pricing: ${pricing ? `${formatMoney(pricing.baseKobo, vendor.currency)} + ${formatMoney(pricing.perKmKobo, vendor.currency)} per km` : "off"}`,
   ].join("\n");
 
   await sendInteractiveList(creds(vendor), vendor.adminPhone, {
@@ -1185,6 +1314,8 @@ async function sendSettingsMenu(vendor: Vendor): Promise<void> {
           { id: "set_bank", title: "🏦 Set payout bank" },
           { id: "set_greeting", title: "💬 Set greeting" },
           { id: "set_currency", title: "💱 Change currency" },
+          { id: "set_pickup", title: "📍 Pickup address", description: "Where riders collect orders" },
+          { id: "set_distance", title: "📏 Distance pricing", description: "Base fee plus a rate per km" },
           { id: "toggle_delivery", title: vendor.offersDelivery ? "🚚 Turn off delivery" : "🚚 Turn on delivery" },
         ],
       },
@@ -1194,20 +1325,24 @@ async function sendSettingsMenu(vendor: Vendor): Promise<void> {
 
 async function sendBillingMenu(vendor: Vendor): Promise<void> {
   const active = isSubscriptionActive(vendor);
+  const credit = vendor.subscriptionCreditKobo
+    ? ` (${formatMoney(vendor.subscriptionCreditKobo, "NGN")} credit towards your next day)`
+    : "";
   const statusLine = active
     ? `✅ Active until ${vendor.subscriptionExpiresAt!.toLocaleDateString("en-NG")}`
     : "❌ Not active — customers can't check out until you subscribe";
 
   await sendInteractiveList(creds(vendor), vendor.adminPhone, {
-    bodyText: `Subscription: ${statusLine}`,
+    bodyText: `Subscription: ${statusLine}${credit}`,
     buttonLabel: "Choose a plan",
     sections: [
       {
         title: "Subscribe",
         rows: [
-          { id: "sub_daily", title: "Daily — ₦400" },
-          { id: "sub_monthly", title: "Monthly — ₦10,000" },
+          { id: "sub_daily", title: "Daily — ₦1,000" },
+          { id: "sub_monthly", title: "Monthly — ₦20,000" },
           { id: "sub_yearly", title: "Yearly — ₦100,000" },
+          { id: "sub_topup", title: "💵 Pay any amount", description: "₦1,000 buys 1 day" },
           { id: "coupon", title: "🎟️ Enter coupon code" },
         ],
       },

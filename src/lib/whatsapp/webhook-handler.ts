@@ -6,6 +6,8 @@ export interface IncomingMessage {
   contactName?: string;
   /** Normalized user input: typed text, or the id of a selected list row / button. */
   text: string;
+  /** Set only for a shared location pin — never parsed out of typed text, which could be faked. */
+  location?: { latitude: number; longitude: number };
   raw: unknown;
 }
 
@@ -33,6 +35,7 @@ interface WhatsAppWebhookPayload {
             button_reply?: { id: string; title: string };
           };
           button?: { text?: string };
+          location?: { latitude: number; longitude: number; name?: string; address?: string };
         }>;
       };
     }>;
@@ -78,12 +81,19 @@ export function parseIncomingBatches(payload: WhatsAppWebhookPayload): IncomingB
 
       for (const msg of value.messages) {
         let text = "";
+        let location: IncomingMessage["location"];
         if (msg.type === "text" && msg.text) {
           text = msg.text.body.trim();
         } else if (msg.type === "interactive" && msg.interactive) {
           text = msg.interactive.list_reply?.id ?? msg.interactive.button_reply?.id ?? "";
         } else if (msg.type === "button" && msg.button) {
           text = msg.button.text ?? "";
+        } else if (msg.type === "location" && msg.location) {
+          // A shared pin works anywhere an address is asked for, and the link opens in the rider's maps app.
+          const { latitude, longitude, name, address } = msg.location;
+          location = { latitude, longitude };
+          const label = [name, address].filter(Boolean).join(", ") || "Shared location";
+          text = `${label}\nhttps://maps.google.com/?q=${latitude},${longitude}`;
         }
 
         messages.push({
@@ -91,6 +101,7 @@ export function parseIncomingBatches(payload: WhatsAppWebhookPayload): IncomingB
           messageId: msg.id,
           contactName,
           text,
+          location,
           raw: msg,
         });
       }

@@ -16,10 +16,13 @@ export interface SubscriptionPlan {
 // Platform revenue — separate from vendor order payments, charged to the
 // platform's own Paystack account (PAYSTACK_SECRET_KEY), no subaccount split.
 export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlan> = {
-  daily: { id: "daily", label: "Daily", amountKobo: 40_000, durationDays: 1 },
-  monthly: { id: "monthly", label: "Monthly", amountKobo: 1_000_000, durationDays: 30 },
+  daily: { id: "daily", label: "Daily", amountKobo: 100_000, durationDays: 1 },
+  monthly: { id: "monthly", label: "Monthly", amountKobo: 2_000_000, durationDays: 30 },
   yearly: { id: "yearly", label: "Yearly", amountKobo: 10_000_000, durationDays: 365 },
 };
+
+/** The price of one day when paying any amount ("small small"). */
+export const DAILY_RATE_KOBO = SUBSCRIPTION_PLANS.daily.amountKobo;
 
 export function isSubscriptionActive(vendor: Pick<Vendor, "subscriptionExpiresAt">): boolean {
   return !!vendor.subscriptionExpiresAt && vendor.subscriptionExpiresAt.getTime() > Date.now();
@@ -60,6 +63,43 @@ export async function initializeSubscriptionPayment(
     reference: `sub_${vendor.id}_${planId}_${Date.now()}`,
     currency: "NGN",
     metadata: { type: "subscription", vendorId: vendor.id, plan: planId },
+  });
+}
+
+export async function initializeTopUpPayment(
+  vendor: Vendor,
+  amountKobo: number
+): Promise<InitializeTransactionResult> {
+  return initializeTransaction({
+    secretKey: platformSecretKey(),
+    phoneNumber: vendor.adminPhone,
+    amountKobo,
+    reference: `sub_${vendor.id}_topup_${Date.now()}`,
+    currency: "NGN",
+    metadata: { type: "subscription", vendorId: vendor.id, plan: "topup" },
+  });
+}
+
+/** Turns a payment of any size into whole days at the daily rate; the remainder is kept as credit. */
+export async function applyTopUp(vendorId: number, paidKobo: number): Promise<{ vendor: Vendor; days: number }> {
+  return db.transaction(async (tx) => {
+    const [vendor] = await tx.select().from(vendors).where(eq(vendors.id, vendorId)).for("update");
+    if (!vendor) throw new Error("Vendor not found");
+
+    const total = vendor.subscriptionCreditKobo + paidKobo;
+    const days = Math.floor(total / DAILY_RATE_KOBO);
+    const base = isSubscriptionActive(vendor) ? vendor.subscriptionExpiresAt!.getTime() : Date.now();
+    const [updated] = await tx
+      .update(vendors)
+      .set({
+        subscriptionCreditKobo: total % DAILY_RATE_KOBO,
+        ...(days > 0 ? { subscriptionExpiresAt: new Date(base + days * 24 * 60 * 60 * 1000) } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(vendors.id, vendorId))
+      .returning();
+    if (!updated) throw new Error("Failed to apply top-up");
+    return { vendor: updated, days };
   });
 }
 

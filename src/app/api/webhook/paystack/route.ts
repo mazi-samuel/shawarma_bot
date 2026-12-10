@@ -4,8 +4,9 @@ import { db } from "@/lib/db";
 import { orders, productVariants, orderItems, customers, conversationState, vendors, processedMessages } from "@/lib/db/schema";
 import { verifyPaystackSignature, verifyTransaction } from "@/lib/paystack/client";
 import { notifyCustomerOrderPaid, notifyVendorNewOrder } from "@/lib/bot/notify";
-import { extendSubscriptionDays, SUBSCRIPTION_PLANS, type SubscriptionPlanId } from "@/lib/billing/subscription";
+import { extendSubscriptionDays, applyTopUp, SUBSCRIPTION_PLANS, type SubscriptionPlanId } from "@/lib/billing/subscription";
 import { sendText } from "@/lib/whatsapp/client";
+import { formatMoney } from "@/lib/bot/messages";
 
 // ONE webhook, configured once in the PLATFORM's own Paystack dashboard —
 // every vendor's order payment (via their subaccount split) and every
@@ -44,7 +45,7 @@ export async function POST(req: NextRequest) {
   const metadata = (verified.metadata ?? {}) as Record<string, unknown>;
 
   if (metadata.type === "subscription") {
-    await once(`paystack:${reference}`, () => handleSubscriptionPayment(metadata));
+    await once(`paystack:${reference}`, () => handleSubscriptionPayment(metadata, verified.amountKobo));
     return NextResponse.json({ received: true });
   }
 
@@ -73,19 +74,29 @@ function logFailure(what: string) {
   return (err: unknown) => console.error(`Failed to ${what}`, err);
 }
 
-async function handleSubscriptionPayment(metadata: Record<string, unknown>): Promise<void> {
+async function handleSubscriptionPayment(metadata: Record<string, unknown>, paidKobo: number): Promise<void> {
   const vendorId = Number(metadata.vendorId);
-  const planId = metadata.plan as SubscriptionPlanId;
-  const plan = SUBSCRIPTION_PLANS[planId];
-  if (!Number.isFinite(vendorId) || !plan) return;
+  if (!Number.isFinite(vendorId)) return;
 
-  const updated = await extendSubscriptionDays(vendorId, plan.durationDays);
+  let updated;
+  let paidFor: string;
+  if (metadata.plan === "topup") {
+    const result = await applyTopUp(vendorId, paidKobo);
+    updated = result.vendor;
+    const credit = updated.subscriptionCreditKobo;
+    paidFor = `${formatMoney(paidKobo, "NGN")} (${result.days} day${result.days === 1 ? "" : "s"} added${credit ? `, ${formatMoney(credit, "NGN")} kept as credit` : ""})`;
+  } else {
+    const plan = SUBSCRIPTION_PLANS[metadata.plan as SubscriptionPlanId];
+    if (!plan) return;
+    updated = await extendSubscriptionDays(vendorId, plan.durationDays);
+    paidFor = `the ${plan.label} plan`;
+  }
 
-  if (updated.whatsappPhoneNumberId && updated.whatsappToken) {
+  if (updated.whatsappPhoneNumberId && updated.whatsappToken && updated.subscriptionExpiresAt) {
     await sendText(
       { phoneNumberId: updated.whatsappPhoneNumberId, token: updated.whatsappToken },
       updated.adminPhone,
-      `✅ Payment received for the ${plan.label} plan. Your subscription is now active until ${updated.subscriptionExpiresAt!.toLocaleDateString("en-NG")}.`
+      `✅ Payment received for ${paidFor}. Your subscription is now active until ${updated.subscriptionExpiresAt.toLocaleDateString("en-NG")}.`
     ).catch(logFailure("confirm subscription to vendor"));
   }
 }

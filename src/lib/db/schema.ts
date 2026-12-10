@@ -6,6 +6,7 @@ import {
   boolean,
   timestamp,
   jsonb,
+  doublePrecision,
   varchar,
   primaryKey,
   unique,
@@ -66,6 +67,9 @@ export const conversationStepValues = [
   "admin_faq_detail",
   "admin_settings_menu",
   "admin_awaiting_delivery_fee",
+  "admin_awaiting_pickup_address",
+  "admin_awaiting_distance_rates",
+  "admin_awaiting_topup_amount",
   "admin_awaiting_bank_choice",
   "admin_awaiting_bank_search",
   "admin_awaiting_account_number",
@@ -152,6 +156,16 @@ export const vendors = pgTable("vendors", {
   // as everything else via their subaccount.
   offersDelivery: boolean("offers_delivery").notNull().default(false),
   deliveryFeeKobo: integer("delivery_fee_kobo"),
+  // Where riders collect orders from (see src/lib/bot/dispatch.ts).
+  pickupAddress: text("pickup_address"),
+  // Set when the pickup address was shared as a pin; needed for distance pricing.
+  pickupLat: doublePrecision("pickup_lat"),
+  pickupLng: doublePrecision("pickup_lng"),
+  // Distance pricing (see src/lib/bot/delivery.ts); null = flat deliveryFeeKobo only.
+  deliveryBaseKobo: integer("delivery_base_kobo"),
+  deliveryPerKmKobo: integer("delivery_per_km_kobo"),
+  // Part of a top-up too small to buy a whole day, carried to the next payment.
+  subscriptionCreditKobo: integer("subscription_credit_kobo").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
   subscriptionExpiresAt: timestamp("subscription_expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -313,6 +327,36 @@ export const orders = pgTable("orders", {
   amountChargedKobo: integer("amount_charged_kobo"),
   paystackReference: varchar("paystack_reference", { length: 100 }),
   estimatedReadyAt: timestamp("estimated_ready_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Dispatch riders, added by the operator. They talk to the platform's WhatsApp number — see src/lib/bot/dispatch.ts. */
+export const riders = pgTable("riders", {
+  phone: varchar("phone", { length: 20 }).primaryKey(),
+  name: varchar("name", { length: 120 }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  isOnline: boolean("is_online").notNull().default(false),
+  // WhatsApp only allows messaging a rider within 24h of their last message.
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const deliveryJobStatusValues = ["offered", "accepted", "picked_up", "delivered", "cancelled"] as const;
+export type DeliveryJobStatus = (typeof deliveryJobStatusValues)[number];
+
+/** At most one per order; created when the vendor taps "Request rider". */
+export const deliveryJobs = pgTable("delivery_jobs", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id")
+    .notNull()
+    .unique()
+    .references(() => orders.id, { onDelete: "cascade" }),
+  vendorId: integer("vendor_id")
+    .notNull()
+    .references(() => vendors.id, { onDelete: "cascade" }),
+  status: varchar("status", { length: 12 }).notNull().default("offered").$type<DeliveryJobStatus>(),
+  riderPhone: varchar("rider_phone", { length: 20 }).references(() => riders.phone),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

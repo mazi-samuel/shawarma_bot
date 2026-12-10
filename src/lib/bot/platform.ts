@@ -24,6 +24,14 @@ import {
   markAffiliatePaid,
   AFFILIATE_CREDIT_KOBO,
 } from "@/lib/billing/affiliates";
+import {
+  platformCreds,
+  getRider,
+  handleRiderMessage,
+  addRider,
+  removeRider,
+  listRiderSummaries,
+} from "@/lib/bot/dispatch";
 
 const CURRENCIES = ["NGN", "GHS", "KES", "ZAR", "USD"] as const;
 
@@ -73,15 +81,6 @@ interface PlatformContext {
   whatsappNumber?: string;
 }
 
-function platformCreds(): WhatsAppCredentials {
-  const phoneNumberId = process.env.PLATFORM_PHONE_NUMBER_ID;
-  const token = process.env.PLATFORM_WHATSAPP_TOKEN;
-  if (!phoneNumberId || !token) {
-    throw new Error("PLATFORM_PHONE_NUMBER_ID / PLATFORM_WHATSAPP_TOKEN are not set");
-  }
-  return { phoneNumberId, token };
-}
-
 /** Tolerates "+234 801..." style values in the env var. */
 function operatorPhoneNumber(): string | undefined {
   return process.env.OPERATOR_PHONE_NUMBER?.replace(/\D/g, "") || undefined;
@@ -111,6 +110,12 @@ export async function handlePlatformMessage(msg: IncomingMessage): Promise<void>
 
   if (phone === operatorPhoneNumber()) {
     await handleOperatorCommand(creds, phone, text);
+    return;
+  }
+
+  const rider = await getRider(phone);
+  if (rider) {
+    await handleRiderMessage(rider, text);
     return;
   }
 
@@ -387,6 +392,47 @@ async function handleOperatorCommand(
     return;
   }
 
+  if (command === "addrider" && parts.length >= 3) {
+    const digits = parts[1]!.replace(/\D/g, "");
+    const name = parts.slice(2).join(" ").slice(0, 120);
+    // A leading 0 means a local-format number, which WhatsApp can't deliver to.
+    if (digits.length < 10 || digits.length > 15 || digits.startsWith("0")) {
+      await sendText(creds, operatorPhone, "Use the full number with country code, e.g. addrider 2348012345678 Musa");
+      return;
+    }
+    if (digits === operatorPhone) {
+      await sendText(creds, operatorPhone, "Your operator phone can't also be a rider — use a different number.");
+      return;
+    }
+    await addRider(digits, name);
+    await sendText(
+      creds,
+      operatorPhone,
+      `✅ Added rider ${name} (+${digits}). Ask them to send "online" to this number to start receiving deliveries.`
+    );
+    return;
+  }
+
+  if (command === "removerider" && parts.length === 2) {
+    const digits = parts[1]!.replace(/\D/g, "");
+    await sendText(
+      creds,
+      operatorPhone,
+      (await removeRider(digits)) ? `✅ Removed +${digits}.` : `No active rider with +${digits}.`
+    );
+    return;
+  }
+
+  if (command === "riders") {
+    const lines = await listRiderSummaries();
+    await sendText(
+      creds,
+      operatorPhone,
+      lines.length ? lines.join("\n") : "No riders yet. Add one: addrider <number> <name>"
+    );
+    return;
+  }
+
   if (command === "vendors") {
     const all = await listVendors();
     if (all.length === 0) {
@@ -454,6 +500,6 @@ async function handleOperatorCommand(
   await sendText(
     creds,
     operatorPhone,
-    `Commands:\nlink <slug> <phone_number_id> <token> — link a registered vendor's WhatsApp number\nvendors — list all vendors and their link status\naddaffiliate <code> <name> — create a creator's referral code\naffiliates — list codes and what's owed/paid\npayaffiliate <code> — mark a code's pending credits as paid`
+    `Commands:\nlink <slug> <phone_number_id> <token> — link a registered vendor's WhatsApp number\nvendors — list all vendors and their link status\naddaffiliate <code> <name> — create a creator's referral code\naffiliates — list codes and what's owed/paid\npayaffiliate <code> — mark a code's pending credits as paid\naddrider <number> <name> — add a dispatch rider\nriders — list riders and who's free\nremoverider <number> — remove a rider`
   );
 }

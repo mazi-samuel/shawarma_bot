@@ -32,6 +32,7 @@ import {
 } from "@/lib/bot/messages";
 import type { IncomingMessage } from "@/lib/whatsapp/webhook-handler";
 import { creds, getState, setState, truncate, paginateRows, parsePage, RESET_KEYWORDS } from "@/lib/bot/conversation";
+import { distancePricing, quoteDelivery, type Coordinates } from "@/lib/bot/delivery";
 import { handleAdminMessage } from "@/lib/bot/admin-flow";
 
 interface ConversationContext {
@@ -465,11 +466,15 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
           return;
         }
         if (vendor.offersDelivery) {
+          const pricing = distancePricing(vendor);
+          const priceNote = pricing
+            ? `Delivery is priced by distance: ${formatMoney(pricing.baseKobo, vendor.currency)} + ${formatMoney(pricing.perKmKobo, vendor.currency)} per km.`
+            : `Delivery adds ${formatMoney(vendor.deliveryFeeKobo ?? 0, vendor.currency)}.`;
           await setState(vendor.id, phone, "awaiting_fulfillment_choice", { cart });
           await sendInteractiveButtons(
             creds(vendor),
             phone,
-            `Pickup, or delivery? Delivery adds ${formatMoney(vendor.deliveryFeeKobo ?? 0, vendor.currency)}.`,
+            `Pickup, or delivery? ${priceNote}`,
             [
               { id: "fulfill_pickup", title: "🏪 Pickup" },
               { id: "fulfill_delivery", title: "🚚 Delivery" },
@@ -493,7 +498,13 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
       }
       if (text === "fulfill_delivery") {
         await setState(vendor.id, phone, "awaiting_delivery_address", { cart });
-        await sendText(creds(vendor), phone, "What's the delivery address?");
+        await sendText(
+          creds(vendor),
+          phone,
+          distancePricing(vendor)
+            ? `Where should we deliver? Share your location pin (📎 → Location) to be charged by distance. If you type the address instead, the fee is ${formatMoney(vendor.deliveryFeeKobo ?? 0, vendor.currency)}.`
+            : "What's the delivery address? Type it, or share a location pin (📎 → Location)."
+        );
         return;
       }
       await sendText(creds(vendor), phone, "Please tap Pickup or Delivery.");
@@ -506,7 +517,11 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
         await sendText(creds(vendor), phone, "Please send the delivery address.");
         return;
       }
-      await checkout(vendor, phone, customer.id, cart, { fulfillmentType: "delivery", deliveryAddress: text });
+      await checkout(vendor, phone, customer.id, cart, {
+        fulfillmentType: "delivery",
+        deliveryAddress: text,
+        location: msg.location,
+      });
       return;
     }
 
@@ -546,7 +561,7 @@ async function checkout(
   phone: string,
   customerId: number,
   cart: CartLine[],
-  fulfillment: { fulfillmentType: "pickup" | "delivery"; deliveryAddress?: string }
+  fulfillment: { fulfillmentType: "pickup" | "delivery"; deliveryAddress?: string; location?: Coordinates }
 ): Promise<void> {
   if (!vendor.paystackSubaccountCode) {
     await sendText(
@@ -586,7 +601,8 @@ async function checkout(
   }
 
   const subtotalKobo = computeCartTotalKobo(cart);
-  const deliveryFeeKobo = fulfillment.fulfillmentType === "delivery" ? vendor.deliveryFeeKobo ?? 0 : 0;
+  const quote = fulfillment.fulfillmentType === "delivery" ? quoteDelivery(vendor, fulfillment.location) : null;
+  const deliveryFeeKobo = quote?.feeKobo ?? 0;
   const totalKobo = subtotalKobo + deliveryFeeKobo;
   const { customerChargeKobo, feeKobo } = calculateCustomerChargeKobo(totalKobo);
 
@@ -651,7 +667,7 @@ async function checkout(
 
   const deliveryLine =
     fulfillment.fulfillmentType === "delivery"
-      ? `Delivery fee: ${formatMoney(deliveryFeeKobo, vendor.currency)}\nDeliver to: ${fulfillment.deliveryAddress}\n`
+      ? `Delivery fee${quote?.km != null ? ` (about ${quote.km} km)` : ""}: ${formatMoney(deliveryFeeKobo, vendor.currency)}\nDeliver to: ${fulfillment.deliveryAddress}\n`
       : "";
 
   await sendText(

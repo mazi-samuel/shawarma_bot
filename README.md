@@ -73,6 +73,24 @@ intentional tradeoff (test ordering needs a second phone/number).
    vendor orders (split straight to that vendor's subaccount) and platform subscription payments
    alike, distinguished by transaction metadata — and pings the customer and vendor's admin phone.
 
+## Rider dispatch
+
+Riders chat with the **platform** number. The operator manages them with `addrider <number> <name>`,
+`riders` and `removerider <number>`. A rider sends `online` / `offline` / `jobs` / `release`.
+
+A vendor sets Settings → Pickup address, then taps **Request rider** on a paid delivery order. Free
+riders get the pickup, drop-off and fee; the first to accept gets the contact numbers and taps
+**Picked up** and **Delivered**, which update the order and message the vendor and customer. The
+vendor pays the rider (the delivery fee settles to the vendor).
+
+Delivery fees: a flat fee, or (Settings → Distance pricing) base + rate per km, each vendor's own.
+Distance is the straight line between the pickup and drop-off pins plus 30%, with no distance limit
+(`src/lib/bot/delivery.ts`); a typed address pays the flat fee.
+
+Subscription: ₦1,000 daily, ₦20,000 monthly, ₦100,000 yearly, or any amount from ₦1,000 at ₦1,000
+per day, with the remainder kept as credit. Offers only reach riders heard from
+in the last 23 hours, because of WhatsApp's 24-hour messaging window. Code: `src/lib/bot/dispatch.ts`.
+
 ## Multi-tenancy & security model
 
 - **One shared Meta App for the whole platform.** `WHATSAPP_APP_SECRET`/`WHATSAPP_VERIFY_TOKEN`
