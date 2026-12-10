@@ -13,6 +13,21 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(data));
     };
     if (req.method === "GET" && req.url === "/_log") return json(200, log);
+    // Incoming media: the lookup, then the file itself.
+    if (req.method === "GET" && req.url === "/_file") {
+      res.writeHead(200, { "Content-Type": "image/jpeg" });
+      return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    }
+    if (req.method === "GET" && /\/media_\w+$/.test(req.url)) {
+      return json(200, { url: `http://localhost:${port}/_file`, mime_type: "image/jpeg" });
+    }
+    // Stand-in for the Vercel Blob API (VERCEL_BLOB_API_URL).
+    if (req.url.startsWith("/blob")) {
+      if (req.method !== "PUT") return json(200, {});
+      const pathname = new URL(req.url, "http://x").searchParams.get("pathname");
+      const url = `https://store.public.blob.vercel-storage.com/${pathname}`;
+      return json(200, { url, downloadUrl: url, pathname, contentType: "image/jpeg", contentDisposition: "inline", etag: "e" });
+    }
 
     let parsed;
     try {

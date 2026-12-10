@@ -34,6 +34,7 @@ export interface ProductWithVariants {
   name: string;
   category: string;
   description: string;
+  imageUrl: string | null;
   isAvailable: boolean;
   variants: Variant[];
 }
@@ -132,21 +133,26 @@ async function attachVariants(productRows: (typeof products.$inferSelect)[]): Pr
 }
 
 export async function getAvailableCategories(vendorId: number): Promise<string[]> {
+  // A category whose items are all sold out shouldn't be offered.
   const rows = await db
     .selectDistinct({ category: products.category })
     .from(products)
-    .where(and(eq(products.vendorId, vendorId), eq(products.isAvailable, true)))
+    .innerJoin(productVariants, eq(productVariants.productId, products.id))
+    .where(and(eq(products.vendorId, vendorId), eq(products.isAvailable, true), eq(productVariants.isAvailable, true)))
     .orderBy(asc(products.category));
   return rows.map((r) => r.category);
 }
 
+/** What a customer can buy in a category: sold-out options and items are left out. */
 export async function getItemsForCategory(vendorId: number, category: string): Promise<ProductWithVariants[]> {
   const rows = await db
     .select()
     .from(products)
     .where(and(eq(products.vendorId, vendorId), eq(products.category, category), eq(products.isAvailable, true)))
     .orderBy(asc(products.name), asc(products.id));
-  return attachVariants(rows);
+  return (await attachVariants(rows))
+    .map((p) => ({ ...p, variants: p.variants.filter((v) => v.isAvailable) }))
+    .filter((p) => p.variants.length > 0);
 }
 
 export async function getProductById(vendorId: number, id: number): Promise<ProductWithVariants | undefined> {
@@ -162,7 +168,7 @@ export async function getProductById(vendorId: number, id: number): Promise<Prod
 type VariantRow = typeof productVariants.$inferSelect;
 type ProductRow = typeof products.$inferSelect;
 
-function mapVariantWithProduct(variant: VariantRow, product: ProductRow): Variant & { productId: number; productName: string } {
+function mapVariantWithProduct(variant: VariantRow, product: ProductRow): Variant & { productId: number; productName: string; imageUrl: string | null } {
   return {
     id: variant.id,
     sku: variant.sku,
@@ -174,13 +180,14 @@ function mapVariantWithProduct(variant: VariantRow, product: ProductRow): Varian
     isAvailable: variant.isAvailable && product.isAvailable,
     productId: product.id,
     productName: product.name,
+    imageUrl: product.imageUrl,
   };
 }
 
 export async function getVariantById(
   vendorId: number,
   variantId: number
-): Promise<(Variant & { productId: number; productName: string }) | undefined> {
+): Promise<(Variant & { productId: number; productName: string; imageUrl: string | null }) | undefined> {
   const rows = await db
     .select({ variant: productVariants, product: products })
     .from(productVariants)
@@ -195,7 +202,7 @@ export async function getVariantById(
 export async function getVariantByCode(
   vendorId: number,
   rawCode: string
-): Promise<(Variant & { productId: number; productName: string }) | undefined> {
+): Promise<(Variant & { productId: number; productName: string; imageUrl: string | null }) | undefined> {
   const code = normalizeSkuInput(rawCode);
   if (!code) return undefined;
   const rows = await db

@@ -91,6 +91,19 @@ Subscription: ₦1,000 daily, ₦20,000 monthly, ₦100,000 yearly, or any amoun
 per day, with the remainder kept as credit. Offers only reach riders heard from
 in the last 23 hours, because of WhatsApp's 24-hour messaging window. Code: `src/lib/bot/dispatch.ts`.
 
+## Reports and stock
+
+The vendor's admin menu has **Reports**: sales today / 7 days / this month, completed and cancelled
+orders, best sellers and stock. Stock is optional per item; a tracked count goes down when an order
+is paid and the item is hidden at zero. Code: `src/lib/bot/reports.ts`.
+
+## Item photos
+
+A vendor sends a photo when adding an item (or from the item's screen); customers see it above the
+quantity buttons. Files go to **Vercel Blob**: create a *public* Blob store in the Vercel project and
+connect it, which sets the credentials. Without one, the bot simply doesn't ask for photos.
+Code: `src/lib/bot/photos.ts`.
+
 ## Multi-tenancy & security model
 
 - **One shared Meta App for the whole platform.** `WHATSAPP_APP_SECRET`/`WHATSAPP_VERIFY_TOKEN`

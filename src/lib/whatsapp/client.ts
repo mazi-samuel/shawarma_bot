@@ -5,18 +5,18 @@ export interface WhatsAppCredentials {
   token: string;
 }
 
-function apiUrl(phoneNumberId: string): string {
+function graphUrl(path: string): string {
   // Overridable so local/CI testing can point this at a mock server instead
   // of the real Graph API — never set in production.
   const base = process.env.WHATSAPP_GRAPH_BASE_URL ?? "https://graph.facebook.com";
-  return `${base}/${GRAPH_API_VERSION}/${phoneNumberId}/messages`;
+  return `${base}/${GRAPH_API_VERSION}/${path}`;
 }
 
 async function callGraphApi(
   creds: WhatsAppCredentials,
   payload: Record<string, unknown>
 ): Promise<void> {
-  const res = await fetch(apiUrl(creds.phoneNumberId), {
+  const res = await fetch(graphUrl(`${creds.phoneNumberId}/messages`), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${creds.token}`,
@@ -147,7 +147,8 @@ export async function sendInteractiveButtons(
   creds: WhatsAppCredentials,
   to: string,
   bodyText: string,
-  buttons: ReplyButton[]
+  buttons: ReplyButton[],
+  imageUrl?: string | null
 ): Promise<void> {
   // A button message allows far less body text than a plain one, so long
   // content (a big order, a long FAQ answer) goes out first as normal text.
@@ -162,6 +163,7 @@ export async function sendInteractiveButtons(
     type: "interactive",
     interactive: {
       type: "button",
+      ...(imageUrl ? { header: { type: "image", image: { link: imageUrl } } } : {}),
       body: { text: body },
       action: {
         buttons: buttons.slice(0, LIMITS.buttons).map((b) => ({
@@ -171,6 +173,20 @@ export async function sendInteractiveButtons(
       },
     },
   });
+}
+
+/** Fetches a file someone sent us. WhatsApp gives a short-lived URL that needs the same token. */
+export async function downloadMedia(
+  creds: WhatsAppCredentials,
+  mediaId: string
+): Promise<{ data: ArrayBuffer; mimeType: string }> {
+  const headers = { Authorization: `Bearer ${creds.token}` };
+  const lookup = await fetch(graphUrl(encodeURIComponent(mediaId)), { headers });
+  if (!lookup.ok) throw new Error(`WhatsApp media lookup failed (${lookup.status})`);
+  const { url, mime_type } = (await lookup.json()) as { url: string; mime_type: string };
+  const file = await fetch(url, { headers });
+  if (!file.ok) throw new Error(`WhatsApp media download failed (${file.status})`);
+  return { data: await file.arrayBuffer(), mimeType: mime_type };
 }
 
 export async function markMessageAsRead(creds: WhatsAppCredentials, messageId: string): Promise<void> {

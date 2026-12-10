@@ -8,6 +8,8 @@ export interface IncomingMessage {
   text: string;
   /** Set only for a shared location pin — never parsed out of typed text, which could be faked. */
   location?: { latitude: number; longitude: number };
+  /** Media id of a photo the sender attached. */
+  imageId?: string;
   raw: unknown;
 }
 
@@ -35,6 +37,7 @@ interface WhatsAppWebhookPayload {
             button_reply?: { id: string; title: string };
           };
           button?: { text?: string };
+          image?: { id: string };
           location?: { latitude: number; longitude: number; name?: string; address?: string };
         }>;
       };
@@ -102,6 +105,7 @@ export function parseIncomingBatches(payload: WhatsAppWebhookPayload): IncomingB
           contactName,
           text,
           location,
+          imageId: msg.type === "image" ? msg.image?.id : undefined,
           raw: msg,
         });
       }

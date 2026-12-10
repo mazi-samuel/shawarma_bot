@@ -28,6 +28,8 @@ const env = {
   PAYSTACK_BASE_URL: PAY,
   WHATSAPP_GRAPH_BASE_URL: WA,
   SITE_URL: APP,
+  BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_e2estore_secret",
+  VERCEL_BLOB_API_URL: `${WA}/blob`,
 };
 
 const children = [];
@@ -59,8 +61,10 @@ let counter = 0;
 /** Delivers one inbound message and returns what the bot sent in response. */
 async function send(phoneNumberId, from, input, { id } = {}) {
   const before = (await log()).length;
-  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_|job_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon|request_rider|set_pickup|set_distance)$/.test(input);
-  const message = input.lat
+  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_|job_|rep_|hist_|stock_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon|request_rider|set_pickup|set_distance|reports)$/.test(input);
+  const message = input.photo
+    ? { from, id: id ?? `wamid.${++counter}`, type: "image", image: { id: input.photo } }
+    : input.lat
     ? { from, id: id ?? `wamid.${++counter}`, type: "location", location: { latitude: input.lat, longitude: input.lng } }
     : interactive
     ? { from, id: id ?? `wamid.${++counter}`, type: "interactive", interactive: { type: "list_reply", list_reply: { id: input, title: "x" } } }
@@ -381,6 +385,72 @@ async function run() {
   out = await send(V, CUSTOMER, "7 Typed Street https://maps.google.com/?q=6.6,3.35");
   expect(out, /Delivery fee: ₦100,000/, "typed address pays the flat fee");
   await send(V, CUSTOMER, "cancel");
+
+  console.log("Reports and stock");
+  expect(await send(V, ADMIN, "menu"), /reports/, "admin menu has reports");
+  expect(await send(V, ADMIN, "reports"), /rep_today.*rep_stock/, "reports menu");
+  for (const id of ["rep_today", "rep_week", "rep_month"]) {
+    expect(await send(V, ADMIN, id), /Paid orders: [1-9].*Total received/, `sales summary ${id}`);
+  }
+  expect(await send(V, ADMIN, "rep_best"), /Best sellers.*sold/, "best sellers");
+  out = await send(V, ADMIN, "rep_completed");
+  expect(out, /hist_/, "completed history");
+  expect(await send(V, ADMIN, rows(out)[0].id), /Order #\d+ — completed/, "past order detail");
+  expect(await send(V, ADMIN, "rep_cancelled"), /hist_/, "cancelled history");
+
+  out = await send(V, ADMIN, "rep_stock");
+  let zobo = rowId(out, /^Zobo/);
+  for (let page = 1; !zobo && page < 4; page++) zobo = rowId((out = await send(V, ADMIN, `page_${page}`)), /^Zobo/);
+  expect(await send(V, ADMIN, zobo), /Not tracked/, "stock prompt");
+  expect(await send(V, ADMIN, "lots"), /whole number/, "bad stock refused");
+  expect(await send(V, ADMIN, "5"), /5 left/, "stock set");
+
+  const buy = async (quantity) => {
+    await send(V, CUSTOMER, "menu");
+    await send(V, CUSTOMER, "by_code");
+    await send(V, CUSTOMER, "zobo");
+    return send(V, CUSTOMER, quantity);
+  };
+  const pay = async () => {
+    await send(V, CUSTOMER, "checkout");
+    const link = await send(V, CUSTOMER, "fulfill_pickup");
+    return paystackWebhook(dump(link).match(/fake-checkout\/(order_[\w]+)/)[1]);
+  };
+  expect(await buy("9"), /only 5 left/, "cannot order more than stock");
+  await send(V, CUSTOMER, "2");
+  expect(await pay(), /running low: 3 left/, "stock deducted on payment");
+  await buy("3");
+  expect(await pay(), /sold out/, "vendor told when sold out");
+  await send(V, CUSTOMER, "menu");
+  await send(V, CUSTOMER, "by_code");
+  expect(await send(V, CUSTOMER, "zobo"), /No item found/, "sold-out item can't be ordered");
+
+  console.log("Item photos");
+  await send(V, ADMIN, "menu");
+  await send(V, ADMIN, "menu_items");
+  await send(V, ADMIN, "add_item");
+  await send(V, ADMIN, "Puff Puff");
+  await send(V, ADMIN, "cat_Pastry");
+  await send(V, ADMIN, "500");
+  await send(V, ADMIN, "PUFF");
+  expect(await send(V, ADMIN, "skip"), /Send a photo/, "photo requested for a new item");
+  expect(await send(V, ADMIN, "what"), /or type .{0,3}skip/, "reminded to send a photo");
+  expect(await send(V, ADMIN, { photo: "media_1" }), /Photo saved/, "photo saved");
+  const photo = /"header":\{"type":"image","image":\{"link":"https:\/\/store\.public\.blob[^"]+\.jpg/;
+  await send(V, CUSTOMER, "menu");
+  await send(V, CUSTOMER, "by_code");
+  expect(await send(V, CUSTOMER, "puff"), photo, "customer sees the photo with the quantity buttons");
+  await send(V, ADMIN, "menu");
+  out = await send(V, ADMIN, "menu_items");
+  let puff = rowId(out, /^Puff Puff/);
+  for (let page = 1; !puff && page < 4; page++) puff = rowId(await send(V, ADMIN, `page_${page}`), /^Puff Puff/);
+  expect(await send(V, ADMIN, puff), /remove photo/, "item detail shows the photo");
+  expect(await send(V, ADMIN, { photo: "media_2" }), /Photo saved/, "photo replaced");
+  expect(await send(V, ADMIN, "remove photo"), /No photo yet/, "photo removed");
+  await send(V, CUSTOMER, "menu");
+  await send(V, CUSTOMER, "by_code");
+  checks++;
+  if (photo.test(dump(await send(V, CUSTOMER, "puff")))) throw new Error("removed photo still shown");
 
   console.log("Reliability");
   await send(V, CUSTOMER, "menu", { id: "wamid.dup" });

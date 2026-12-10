@@ -60,6 +60,7 @@ export const conversationStepValues = [
   "admin_adding_item_code",
   "admin_adding_item_prep",
   "admin_item_detail",
+  "admin_awaiting_photo",
   "admin_faq_list",
   "admin_adding_faq_question",
   "admin_adding_faq_answer",
@@ -77,6 +78,10 @@ export const conversationStepValues = [
   "admin_awaiting_greeting",
   "admin_awaiting_currency",
   "admin_billing_menu",
+  "admin_reports_menu",
+  "admin_history_list",
+  "admin_stock_list",
+  "admin_awaiting_stock_count",
   "admin_awaiting_coupon_code",
 ] as const;
 export type ConversationStep = (typeof conversationStepValues)[number];
@@ -284,8 +289,8 @@ export const productVariants = pgTable(
     attributes: jsonb("attributes").notNull().default({}),
     priceKobo: integer("price_kobo").notNull(),
     prepMinutes: integer("prep_minutes").notNull(),
-    // null = not stock-tracked (typical for food); a number = goods inventory,
-    // decremented isn't automated yet — vendors manage availability via isAvailable.
+    // null = not stock-tracked; a number goes down as orders are paid, and the
+    // variant is made unavailable at zero (see src/lib/bot/reports.ts).
     stockQuantity: integer("stock_quantity"),
     isAvailable: boolean("is_available").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

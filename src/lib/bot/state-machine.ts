@@ -169,11 +169,27 @@ async function sendVariantList(vendor: Vendor, to: string, product: ProductWithV
   });
 }
 
+/** The item's photo, when it has one, sits above the quantity buttons. */
+async function askQuantity(vendor: Vendor, to: string, name: string, imageUrl: string | null): Promise<void> {
+  await sendInteractiveButtons(
+    creds(vendor),
+    to,
+    `How many "${name}" would you like?`,
+    [
+      { id: "qty_1", title: "1" },
+      { id: "qty_2", title: "2" },
+      { id: "qty_3", title: "3" },
+    ],
+    imageUrl
+  );
+  await sendText(creds(vendor), to, "(You can also just type a number, e.g. 5)");
+}
+
 /**
  * Looks up a typed code (see schema.ts productVariants.sku) and, if it
  * matches an available item, jumps straight to quantity selection — the
  * shortcut that makes it possible to order something the customer only saw
- * as a photo elsewhere (the bot itself can't display images), labeled with
+ * elsewhere (WhatsApp Status, a physical tag) labeled with
  * this code. Returns false (and sends nothing) when the code doesn't match,
  * so callers can show their own "not found" message.
  */
@@ -191,17 +207,7 @@ async function tryOrderByCode(
     pendingProductId: variant.productId,
     pendingVariantId: variant.id,
   });
-  await sendInteractiveButtons(
-    creds(vendor),
-    phone,
-    `How many "${variantDisplayName(variant.productName, variant)}" would you like?`,
-    [
-      { id: "qty_1", title: "1" },
-      { id: "qty_2", title: "2" },
-      { id: "qty_3", title: "3" },
-    ]
-  );
-  await sendText(creds(vendor), phone, "(You can also just type a number, e.g. 5)");
+  await askQuantity(vendor, phone, variantDisplayName(variant.productName, variant), variant.imageUrl);
   return true;
 }
 
@@ -353,12 +359,7 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
           pendingProductId: productId,
           pendingVariantId: onlyVariant.id,
         });
-        await sendInteractiveButtons(creds(vendor), phone, `How many "${product.name}" would you like?`, [
-          { id: "qty_1", title: "1" },
-          { id: "qty_2", title: "2" },
-          { id: "qty_3", title: "3" },
-        ]);
-        await sendText(creds(vendor), phone, "(You can also just type a number, e.g. 5)");
+        await askQuantity(vendor, phone, product.name, product.imageUrl);
       } else {
         await sendText(creds(vendor), phone, FALLBACK);
         await sendCategoryList(vendor, phone);
@@ -386,17 +387,7 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
           pendingProductId: variant.productId,
           pendingVariantId: variant.id,
         });
-        await sendInteractiveButtons(
-          creds(vendor),
-          phone,
-          `How many "${variantDisplayName(variant.productName, variant)}" would you like?`,
-          [
-            { id: "qty_1", title: "1" },
-            { id: "qty_2", title: "2" },
-            { id: "qty_3", title: "3" },
-          ]
-        );
-        await sendText(creds(vendor), phone, "(You can also just type a number, e.g. 5)");
+        await askQuantity(vendor, phone, variantDisplayName(variant.productName, variant), variant.imageUrl);
       } else if (context.pendingProductId) {
         const product = await getProductById(vendor.id, context.pendingProductId);
         if (product) {
@@ -432,6 +423,15 @@ export async function handleIncomingMessage(vendor: Vendor, msg: IncomingMessage
 
       const cart = [...(context.cart ?? [])];
       const existingLine = cart.find((l) => l.variantId === variant.id);
+      const inCart = existingLine?.quantity ?? 0;
+      if (variant.stockQuantity !== null && inCart + quantity > variant.stockQuantity) {
+        await sendText(
+          creds(vendor),
+          phone,
+          `Sorry, only ${variant.stockQuantity} left${inCart ? ` and you already have ${inCart} in your cart` : ""}. Type a smaller number, or "menu" to start again.`
+        );
+        return;
+      }
       if (existingLine) {
         existingLine.quantity += quantity;
       } else {
@@ -584,12 +584,14 @@ async function checkout(
   const current = await Promise.all(cart.map((line) => getVariantById(vendor.id, line.variantId)));
   const freshCart = cart.flatMap((line, i) => {
     const variant = current[i];
-    return variant?.isAvailable ? [{ ...line, unitPriceKobo: variant.priceKobo, prepMinutes: variant.prepMinutes }] : [];
+    if (!variant?.isAvailable) return [];
+    const quantity = Math.min(line.quantity, variant.stockQuantity ?? line.quantity);
+    return [{ ...line, quantity, unitPriceKobo: variant.priceKobo, prepMinutes: variant.prepMinutes }];
   });
   const changed =
-    freshCart.length !== cart.length || freshCart.some((line, i) => line.unitPriceKobo !== cart[i]!.unitPriceKobo);
+    freshCart.length !== cart.length || freshCart.some((line, i) => line.unitPriceKobo !== cart[i]!.unitPriceKobo || line.quantity !== cart[i]!.quantity);
   if (changed) {
-    await sendText(creds(vendor), phone, "Some items or prices changed since you added them.");
+    await sendText(creds(vendor), phone, "Some items, prices or quantities changed since you added them.");
     if (freshCart.length === 0) {
       await setState(vendor.id, phone, "browsing_category", { cart: [] });
       await sendCategoryList(vendor, phone);

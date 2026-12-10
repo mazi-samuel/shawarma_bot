@@ -6,6 +6,7 @@ import { verifyPaystackSignature, verifyTransaction } from "@/lib/paystack/clien
 import { notifyCustomerOrderPaid, notifyVendorNewOrder } from "@/lib/bot/notify";
 import { extendSubscriptionDays, applyTopUp, SUBSCRIPTION_PLANS, type SubscriptionPlanId } from "@/lib/billing/subscription";
 import { sendText } from "@/lib/whatsapp/client";
+import { deductStock } from "@/lib/bot/reports";
 import { formatMoney } from "@/lib/bot/messages";
 
 // ONE webhook, configured once in the PLATFORM's own Paystack dashboard —
@@ -176,4 +177,16 @@ async function handleOrderPayment(reference: string, paidAmountKobo: number): Pr
 
   await notifyCustomerOrderPaid(vendor, order.id).catch(logFailure("notify customer of payment"));
   await notifyVendorNewOrder(vendor, order.id).catch(logFailure("notify vendor of new order"));
+
+  const warnings = await deductStock(order.id).catch((err) => {
+    logFailure(`update stock for order ${order.id}`)(err);
+    return [];
+  });
+  if (warnings.length && vendor.whatsappPhoneNumberId && vendor.whatsappToken) {
+    await sendText(
+      { phoneNumberId: vendor.whatsappPhoneNumberId, token: vendor.whatsappToken },
+      vendor.adminPhone,
+      warnings.join("\n")
+    ).catch(logFailure("warn vendor about stock"));
+  }
 }

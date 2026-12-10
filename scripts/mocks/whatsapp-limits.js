@@ -13,7 +13,8 @@ function validateMessage(msg) {
   if (msg.type !== "interactive") return errors;
 
   const { type, header, body, footer, action } = msg.interactive;
-  if (header) check("header", header.text, 60);
+  if (header?.type === "image") check("header image link", header.image?.link, 2000);
+  else if (header) check("header", header.text, 60);
   if (footer) check("footer", footer.text, 60);
 
   if (type === "button") {

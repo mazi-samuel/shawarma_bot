@@ -32,6 +32,8 @@ import {
 } from "@/lib/bot/menu-flow";
 import { getAllFaqs, getFaqById, createFaq, deleteFaq } from "@/lib/bot/faq";
 import { notifyCustomerStatusChange } from "@/lib/bot/notify";
+import { openReports, handleReportsMessage, REPORT_STEPS, type ReportsContext } from "@/lib/bot/reports";
+import { photosEnabled, saveItemPhoto, removeItemPhoto, discardPhoto } from "@/lib/bot/photos";
 import { distancePricing, DEFAULT_BASE_KOBO, DEFAULT_PER_KM_KOBO } from "@/lib/bot/delivery";
 import { requestRider, getJobForOrder, DISPATCHABLE_ORDER_STATUSES } from "@/lib/bot/dispatch";
 import { formatMoney, formatEta } from "@/lib/bot/messages";
@@ -111,17 +113,21 @@ async function sendBankChoiceList(vendor: Vendor, phone: string, banks: Bank[]):
   });
 }
 
-const ADMIN_MENU_IDS = new Set(["orders", "menu_items", "faqs", "settings", "billing"]);
+const ADMIN_MENU_IDS = new Set(["orders", "menu_items", "faqs", "settings", "billing", "reports"]);
 // Steps where input is a tap rather than free text, so a main-menu id is unambiguous.
 const NAVIGATION_STEPS = new Set([
   "admin_orders_list",
   "admin_order_detail",
   "admin_menu_list",
   "admin_item_detail",
+  "admin_awaiting_photo",
   "admin_faq_list",
   "admin_faq_detail",
   "admin_settings_menu",
   "admin_billing_menu",
+  "admin_reports_menu",
+  "admin_history_list",
+  "admin_stock_list",
 ]);
 
 const ACTIVE_ORDER_STATUSES = ["awaiting_payment", "paid", "preparing", "ready"] as const;
@@ -151,6 +157,12 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
   // Old menus stay tappable in WhatsApp, so honour them from any browsing step.
   const step = ADMIN_MENU_IDS.has(text) && NAVIGATION_STEPS.has(state.step) ? "admin_main_menu" : state.step;
 
+  const reportStep = REPORT_STEPS.find((s) => s === step);
+  if (reportStep) {
+    await handleReportsMessage(vendor, reportStep, text, context as ReportsContext);
+    return;
+  }
+
   switch (step) {
     case "idle":
     case "admin_main_menu": {
@@ -171,6 +183,8 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
       } else if (text === "settings") {
         await setState(vendor.id, phone, "admin_settings_menu", {});
         await sendSettingsMenu(vendor);
+      } else if (text === "reports") {
+        await openReports(vendor);
       } else if (text === "billing") {
         await setState(vendor.id, phone, "admin_billing_menu", {});
         await sendBillingMenu(vendor);
@@ -493,7 +507,7 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
           phone,
           `✅ Added "${product.name}" with ${draft.variants.length} option(s), ready in ~${formatEta(prep)}.\n\nCodes assigned:\n${codeLines}`
         );
-        await sendMenuList(vendor);
+        await askForPhoto(vendor, product.id);
         return;
       }
 
@@ -516,6 +530,19 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
         phone,
         `✅ Added "${product.name}" — ${formatMoney(variant.priceKobo, vendor.currency)}, ready in ~${formatEta(variant.prepMinutes)}.\nCode: ${variant.sku}`
       );
+      await askForPhoto(vendor, product.id);
+      return;
+    }
+
+    case "admin_awaiting_photo": {
+      if (context.pendingItemId && !msg.imageId && lower !== "skip") {
+        await sendText(creds(vendor), phone, `Send a photo of the item, or type "skip".`);
+        return;
+      }
+      if (context.pendingItemId && msg.imageId) {
+        await sendText(creds(vendor), phone, await saveItemPhoto(vendor, context.pendingItemId, msg.imageId));
+      }
+      await setState(vendor.id, phone, "admin_menu_list", {});
       await sendMenuList(vendor);
       return;
     }
@@ -530,6 +557,16 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
       if (text === "back") {
         await setState(vendor.id, phone, "admin_menu_list", {});
         await sendMenuList(vendor);
+        return;
+      }
+      if (msg.imageId) {
+        await sendText(creds(vendor), phone, await saveItemPhoto(vendor, itemId, msg.imageId));
+        await sendItemDetail(vendor, itemId);
+        return;
+      }
+      if (lower === "remove photo") {
+        await removeItemPhoto(vendor.id, itemId);
+        await sendItemDetail(vendor, itemId);
         return;
       }
       if (text === "toggle_avail") {
@@ -548,6 +585,7 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
       if (text === "delete_item") {
         const item = await getProductById(vendor.id, itemId);
         const outcome = await deleteProduct(vendor.id, itemId);
+        if (outcome === "deleted") await discardPhoto(item?.imageUrl);
         await sendText(
           creds(vendor),
           phone,
@@ -1023,6 +1061,20 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
   }
 }
 
+/** After adding an item: offer a photo, or go straight back to the list if photos aren't set up. */
+async function askForPhoto(vendor: Vendor, productId: number): Promise<void> {
+  if (!photosEnabled()) {
+    await sendMenuList(vendor);
+    return;
+  }
+  await setState(vendor.id, vendor.adminPhone, "admin_awaiting_photo", { pendingItemId: productId });
+  await sendText(
+    creds(vendor),
+    vendor.adminPhone,
+    `Want customers to see it? Send a photo of the item now, or type "skip".`
+  );
+}
+
 async function sendAdminMainMenu(vendor: Vendor): Promise<void> {
   const catalogLabel = vendor.businessType === "goods" ? "🛍️ Catalog" : "🌯 Menu";
   const catalogDescription =
@@ -1037,6 +1089,7 @@ async function sendAdminMainMenu(vendor: Vendor): Promise<void> {
         title: "Admin menu",
         rows: [
           { id: "orders", title: "📦 Orders", description: "View and update order status" },
+          { id: "reports", title: "📊 Reports", description: "Sales, past orders and stock" },
           { id: "menu_items", title: catalogLabel, description: catalogDescription },
           { id: "faqs", title: "❓ FAQs", description: "Manage what the bot answers" },
           { id: "settings", title: "⚙️ Settings", description: "Payout account, greeting, currency" },
@@ -1240,15 +1293,22 @@ async function sendItemDetail(vendor: Vendor, itemId: number): Promise<void> {
     })
     .join("\n");
 
+  const photoLine = !photosEnabled()
+    ? ""
+    : item.imageUrl
+      ? `\n📷 Send a new photo to replace this one, or type "remove photo".`
+      : "\n📷 No photo yet. Send one now to add it.";
+
   await sendInteractiveButtons(
     creds(vendor),
     vendor.adminPhone,
-    `${item.name}\n${categoryLabel(item.category)} · ready in ~${formatEta(item.variants[0]?.prepMinutes ?? 0)}\n${variantLines}\nStatus: ${item.isAvailable ? "Available" : "Hidden"}`,
+    `${item.name}\n${categoryLabel(item.category)} · ready in ~${formatEta(item.variants[0]?.prepMinutes ?? 0)}\n${variantLines}\nStatus: ${item.isAvailable ? "Available" : "Hidden"}${photoLine}`,
     [
       { id: "toggle_avail", title: item.isAvailable ? "Hide" : "Unhide" },
       { id: "delete_item", title: "🗑️ Delete" },
       { id: "back", title: "⬅️ Back" },
-    ]
+    ],
+    item.imageUrl
   );
 }
 
