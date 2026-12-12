@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
 import { COMPANY, LAST_UPDATED } from "./company";
+import { SiteHeader, SiteFooter } from "../_brand/site-chrome";
+import s from "./legal.module.css";
 
 export function Contact() {
   return (
@@ -24,18 +25,19 @@ export function Contact() {
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main style={{ padding: "40px 20px", maxWidth: 720, margin: "0 auto", fontFamily: "sans-serif", lineHeight: 1.6 }}>
-      <p style={{ margin: 0 }}>
-        <Link href="/">← {COMPANY.brand}</Link>
-      </p>
-      <h1>{title}</h1>
-      <p style={{ color: "#6b5d50" }}>Last updated: {LAST_UPDATED}</p>
-      {children}
-      <hr style={{ margin: "32px 0" }} />
-      <p style={{ color: "#6b5d50", fontSize: 14 }}>
-        {COMPANY.brand} is operated by {COMPANY.legalName}. <Link href="/privacy">Privacy</Link> ·{" "}
-        <Link href="/terms">Terms</Link>
-      </p>
-    </main>
+    <>
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
+      <SiteHeader />
+      <main id="main" className={s.main}>
+        <article className={s.article}>
+          <h1 className={s.title}>{title}</h1>
+          <p className={s.updated}>Last updated {LAST_UPDATED}</p>
+          <div className={s.prose}>{children}</div>
+        </article>
+      </main>
+      <SiteFooter />
+    </>
   );
 }

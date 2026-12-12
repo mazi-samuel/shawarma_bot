@@ -10,3 +10,8 @@ export const COMPANY = {
 };
 
 export const LAST_UPDATED = "12 December 2026";
+
+/** Opens a WhatsApp chat with the platform number, with the first message already typed. */
+export function chatLink(text: string): string {
+  return `${COMPANY.whatsappLink}?text=${encodeURIComponent(text)}`;
+}

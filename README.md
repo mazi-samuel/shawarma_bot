@@ -136,6 +136,10 @@ quantity buttons. Files go to **Vercel Blob**: create a *public* Blob store in t
 connect it, which sets the credentials. Without one, the bot simply doesn't ask for photos.
 Code: `src/lib/bot/photos.ts`.
 
+## Brand and website design
+
+The full brand identity (strategy, logo rules, voice, colour, type, applications) is in [docs/brand-guidelines.md](docs/brand-guidelines.md). The design tokens live in `src/app/globals.css`; the logo components are in `src/app/_brand/`. Change the guidelines and the tokens together.
+
 ## Multi-tenancy & security model
 
 - **One shared Meta App for the whole platform.** `WHATSAPP_APP_SECRET`/`WHATSAPP_VERIFY_TOKEN`

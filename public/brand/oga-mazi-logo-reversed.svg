@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1205" height="300" viewBox="0 0 1205 300" role="img" aria-label="OGA MAZI"><rect width="1205" height="300" fill="#0E4B3A"/>
+  <g transform="translate(30 26) scale(0.48)">
+  <path d="M158 180v-30c0-52 40-82 98-82s98 30 98 82v30" fill="none" stroke="#F6A821" stroke-width="26" stroke-linecap="round"/>
+  <path d="M140 160h232a60 60 0 0 1 60 60v140a60 60 0 0 1-60 60H214l-86 60c-9 6-20-2-17-12l17-58c-28-8-48-32-48-62V220a60 60 0 0 1 60-60z" fill="#FFF8EC"/>
+  <path d="M184 292l52 52 100-108" fill="none" stroke="#0E4B3A" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g transform="translate(300 82)"><g transform="scale(1.05)"><g fill="none" stroke="#FFF8EC" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0 0)" d="M50 0a50 50 0 1 1 0 100a50 50 0 1 1 0-100z"/><path transform="translate(134 0)" d="M88 18A50 50 0 1 0 100 54H62"/><path transform="translate(268 0)" d="M0 100L46 0l46 100M19 66h54"/><path transform="translate(428 0)" d="M0 100V0l54 62L108 0v100"/><path transform="translate(570 0)" d="M0 100L46 0l46 100M19 66h54"/><path transform="translate(696 0)" d="M0 0h84L0 100h84"/><path transform="translate(814 0)" d="M0 0v100"/></g></g></g>
+  <text x="291" y="248" font-family="Segoe UI, Arial, sans-serif" font-size="40" font-weight="600" letter-spacing="7" fill="#FFF8EC">CHAT. ORDER. PAID.</text></svg>

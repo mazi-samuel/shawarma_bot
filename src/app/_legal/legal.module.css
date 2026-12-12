@@ -1,0 +1,77 @@
+.main {
+  padding: clamp(28px, 5vw, 64px) var(--gutter) clamp(64px, 8vw, 112px);
+}
+
+.article {
+  max-width: 44rem;
+  margin: 0 auto;
+}
+
+.title {
+  font-size: clamp(2.6rem, 6.5vw, 4.4rem);
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 0.96;
+  letter-spacing: -0.025em;
+}
+
+.updated {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.prose {
+  margin-top: 40px;
+  line-height: 1.7;
+}
+
+.prose h2 {
+  margin: 2.6em 0 0.5em;
+  padding-top: 1.2em;
+  border-top: 2px solid var(--forest);
+  font-size: clamp(1.45rem, 3vw, 1.85rem);
+  font-weight: 800;
+  font-stretch: 86%;
+  line-height: 1.1;
+  letter-spacing: -0.012em;
+}
+
+.prose h3 {
+  margin: 1.8em 0 0.4em;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.prose p {
+  margin: 0 0 1em;
+}
+
+.prose ul {
+  margin: 0 0 1.2em;
+  padding-left: 1.3em;
+}
+
+.prose li {
+  margin-bottom: 0.55em;
+  padding-left: 0.2em;
+}
+
+.prose li::marker {
+  color: var(--leaf);
+}
+
+.prose a {
+  color: var(--forest);
+  text-decoration-color: var(--amber);
+  text-decoration-thickness: 3px;
+  text-underline-offset: 3px;
+}
+
+.prose a:hover {
+  text-decoration-color: var(--forest);
+}
+
+.prose strong {
+  color: var(--forest);
+}

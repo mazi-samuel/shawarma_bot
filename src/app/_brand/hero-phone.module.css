@@ -1,0 +1,217 @@
+/* The hero: a phone hanging from the logo's amber bag handle. The page's one big moment. */
+.stage {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+.hang {
+  position: relative;
+  width: min(330px, 84vw);
+}
+
+.handle {
+  position: absolute;
+  left: 50%;
+  top: -86px;
+  width: 78%;
+  transform: translateX(-50%);
+  z-index: 0;
+}
+
+.phone {
+  position: relative;
+  z-index: 1;
+  aspect-ratio: 9 / 18.2;
+  padding: 11px;
+  border-radius: 44px;
+  background: var(--ink);
+  box-shadow:
+    0 0 0 2px #163d31,
+    0 30px 60px -24px rgba(10, 42, 33, 0.55);
+}
+
+.screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 34px;
+  background: var(--cream);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 14px 12px;
+  background: var(--forest);
+  color: var(--cream);
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--cream);
+}
+
+.avatarMark {
+  width: 19px;
+  height: auto;
+}
+
+.name {
+  display: block;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.15;
+}
+
+.status {
+  display: block;
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+/* The chat wallpaper is drawn from the logo's own tick and handle, kept very faint. */
+.body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 10px;
+  overflow: hidden;
+  background-color: #f1ecdd;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64' fill='none' stroke='%230E4B3A' stroke-opacity='.07' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 18l5 5 9-10'/%3E%3Cpath d='M40 52v-4c0-6 4-9 9-9s9 3 9 9v4'/%3E%3C/svg%3E");
+}
+
+.day {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.compose {
+  padding: 8px 10px 14px;
+  background: #f1ecdd;
+}
+
+.field {
+  display: block;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: 13px;
+  color: #6d7f76;
+}
+
+/* One orchestrated moment: messages arrive in turn, the button is pressed, the tag lands. */
+.msg {
+  opacity: 0;
+  transform: translateY(10px) scale(0.98);
+  animation: arrive 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation-delay: calc(var(--t) * 1s);
+}
+
+.press {
+  animation: press 0.35s ease forwards;
+  animation-delay: calc(var(--t) * 1s);
+}
+
+.tag {
+  position: absolute;
+  left: -34px;
+  bottom: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px 10px 12px;
+  background: var(--amber);
+  color: var(--forest);
+  clip-path: polygon(16px 0, 100% 0, 100% 100%, 16px 100%, 0 50%);
+  filter: drop-shadow(0 6px 0 var(--amber-deep));
+  opacity: 0;
+  transform: rotate(-7deg) scale(0.6);
+  animation: land 0.6s cubic-bezier(0.3, 1.6, 0.5, 1) forwards;
+  animation-delay: calc(var(--t) * 1s);
+}
+
+.tagHole {
+  width: 10px;
+  height: 10px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--cream);
+  box-shadow: inset 0 0 0 2px var(--forest);
+}
+
+.tagText {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+
+.tagLabel {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.tagAmount {
+  margin-top: 3px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 24px;
+  letter-spacing: -0.01em;
+}
+
+@keyframes arrive {
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes press {
+  to {
+    background: #cfe5d2;
+    color: var(--forest);
+  }
+}
+
+@keyframes land {
+  to {
+    opacity: 1;
+    transform: rotate(-7deg) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg,
+  .tag {
+    opacity: 1;
+    animation: none;
+  }
+  .msg {
+    transform: none;
+  }
+  .tag {
+    transform: rotate(-7deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .tag {
+    left: -8px;
+    bottom: 4px;
+  }
+}

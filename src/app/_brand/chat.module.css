@@ -1,0 +1,59 @@
+/* Chat bubbles in the brand's own dress. Shared by the hero phone and the ticket snippets.
+   They look like a chat without borrowing WhatsApp's exact interface. */
+.bubble {
+  max-width: 88%;
+  padding: 8px 11px 6px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-line;
+  color: var(--ink);
+  box-shadow: 0 1px 0 rgba(10, 42, 33, 0.12);
+}
+
+.in {
+  align-self: flex-start;
+  background: var(--paper);
+  border-top-left-radius: 4px;
+}
+
+.out {
+  align-self: flex-end;
+  background: #cbe7cf;
+  border-top-right-radius: 4px;
+}
+
+.time {
+  display: block;
+  margin-top: 3px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.read {
+  color: var(--leaf);
+  letter-spacing: -2px;
+  margin-left: 3px;
+  font-weight: 700;
+}
+
+.action {
+  display: block;
+  margin: 8px -11px -6px;
+  padding: 10px 8px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--leaf);
+  border-top: 1px solid rgba(10, 42, 33, 0.12);
+  border-radius: 0 0 14px 14px;
+}
+
+.strong {
+  font-weight: 700;
+}
+
+.paid {
+  color: var(--leaf);
+  font-weight: 700;
+}
