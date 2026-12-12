@@ -8,6 +8,8 @@ import { extendSubscriptionDays, applyTopUp, SUBSCRIPTION_PLANS, type Subscripti
 import { sendText } from "@/lib/whatsapp/client";
 import { deductStock } from "@/lib/bot/reports";
 import { formatMoney } from "@/lib/bot/messages";
+import { recordTransaction } from "@/lib/billing/rider-wallet";
+import { platformCreds, offerWaitingJobs } from "@/lib/bot/dispatch";
 
 // ONE webhook, configured once in the PLATFORM's own Paystack dashboard —
 // every vendor's order payment (via their subaccount split) and every
@@ -50,8 +52,25 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true });
   }
 
+  if (metadata.type === "rider_topup") {
+    await once(`paystack:${reference}`, () => handleRiderTopUp(reference, metadata, verified.amountKobo));
+    return NextResponse.json({ received: true });
+  }
+
   await handleOrderPayment(reference, verified.amountKobo);
   return NextResponse.json({ received: true });
+}
+
+async function handleRiderTopUp(reference: string, metadata: Record<string, unknown>, paidKobo: number): Promise<void> {
+  const phone = typeof metadata.riderPhone === "string" ? metadata.riderPhone : "";
+  const balance = await recordTransaction(phone, "topup", paidKobo, { reference });
+  if (balance === null) return; // unknown rider, or this payment was already credited
+  await sendText(
+    platformCreds(),
+    phone,
+    `✅ ${formatMoney(paidKobo, "NGN")} added. Your balance is ${formatMoney(balance, "NGN")}.`
+  ).catch(logFailure("confirm rider top-up"));
+  await offerWaitingJobs(phone);
 }
 
 /**

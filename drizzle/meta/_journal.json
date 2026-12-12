@@ -78,6 +78,20 @@
       "when": 1791464537219,
       "tag": "0010_pricing",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1791464538219,
+      "tag": "0011_rider_wallet",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1791464539219,
+      "tag": "0012_rider_applications",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,7 @@ import { sendText, sendInteractiveList, sendInteractiveButtons, type WhatsAppCre
 import type { IncomingMessage } from "@/lib/whatsapp/webhook-handler";
 import { businessTypeValues, type BusinessType } from "@/lib/db/schema";
 import { formatMoney } from "@/lib/bot/messages";
+import { parseAmountKobo } from "@/lib/bot/conversation";
 import {
   getActiveAffiliate,
   createAffiliate,
@@ -29,9 +30,11 @@ import {
   getRider,
   handleRiderMessage,
   addRider,
+  adjustRiderBalance,
   removeRider,
   listRiderSummaries,
 } from "@/lib/bot/dispatch";
+import { handleRiderSignup, reviewApplication, listPendingApplications, showApplication } from "@/lib/bot/rider-signup";
 
 const CURRENCIES = ["NGN", "GHS", "KES", "ZAR", "USD"] as const;
 
@@ -119,6 +122,8 @@ export async function handlePlatformMessage(msg: IncomingMessage): Promise<void>
     return;
   }
 
+  if (await handleRiderSignup(phone, text, creds)) return;
+
   const state = await getPlatformState(phone);
   const context = (state.context ?? {}) as PlatformContext;
   const lower = text.toLowerCase();
@@ -155,8 +160,11 @@ export async function handlePlatformMessage(msg: IncomingMessage): Promise<void>
     await sendInteractiveButtons(
       creds,
       phone,
-      `👋 Welcome to OGA MAZI Customer Order Automated System!\n\nWe help vendors — food, fashion, everyday goods, anything you sell — take orders and get paid, all right here on WhatsApp. No app, no website, nothing to install. Your customers message your number, browse what you sell, and pay securely; you manage orders, your catalog, and payouts from this same chat.\n\nWant to get your business set up?`,
-      [{ id: "start_signup", title: "🚀 Yes, let's go" }]
+      `👋 Welcome to OGA MAZI Customer Order Automated System!\n\nWe help vendors — food, fashion, everyday goods, anything you sell — take orders and get paid, all right here on WhatsApp. No app, no website, nothing to install. Your customers message your number, browse what you sell, and pay securely; you manage orders, your catalog, and payouts from this same chat.\n\nWant to get your business set up? Or tap "I'm a rider" to deliver orders and earn.`,
+      [
+        { id: "start_signup", title: "🚀 Yes, let's go" },
+        { id: "start_rider", title: "🛵 I'm a rider" },
+      ]
     );
     return;
   }
@@ -326,6 +334,20 @@ async function handleOperatorCommand(
   const parts = text.trim().split(/\s+/);
   const command = parts[0]?.toLowerCase();
 
+  const review = /^rider_(ok|no)_(\d{1,9})$/.exec(text.trim());
+  if (review) {
+    await sendText(creds, operatorPhone, await reviewApplication(Number(review[2]), review[1] === "ok" ? "approve" : "reject", creds));
+    return;
+  }
+  if (command === "applications") {
+    await sendText(creds, operatorPhone, await listPendingApplications());
+    return;
+  }
+  if (command === "application" && parts.length === 2 && /^\d{1,9}$/.test(parts[1]!)) {
+    await showApplication(Number(parts[1]), creds, operatorPhone);
+    return;
+  }
+
   if (command === "link" && parts.length === 4) {
     const [, slug, phoneNumberId, token] = parts;
     const vendor = await getVendorBySlug(slug!);
@@ -423,6 +445,23 @@ async function handleOperatorCommand(
     return;
   }
 
+  if (command === "creditrider" && parts.length === 3) {
+    const digits = parts[1]!.replace(/\D/g, "");
+    const negative = parts[2]!.trim().startsWith("-");
+    const kobo = parseAmountKobo(parts[2]!.replace(/^-/, ""));
+    if (kobo === null || kobo === 0) {
+      await sendText(creds, operatorPhone, "Use: creditrider 2348012345678 1000 (a negative amount like -500 takes money off).");
+      return;
+    }
+    const balance = await adjustRiderBalance(digits, negative ? -kobo : kobo);
+    await sendText(
+      creds,
+      operatorPhone,
+      balance === null ? `No rider with +${digits}.` : `✅ Rider +${digits} now has ${formatMoney(balance, "NGN")}.`
+    );
+    return;
+  }
+
   if (command === "riders") {
     const lines = await listRiderSummaries();
     await sendText(
@@ -500,6 +539,6 @@ async function handleOperatorCommand(
   await sendText(
     creds,
     operatorPhone,
-    `Commands:\nlink <slug> <phone_number_id> <token> — link a registered vendor's WhatsApp number\nvendors — list all vendors and their link status\naddaffiliate <code> <name> — create a creator's referral code\naffiliates — list codes and what's owed/paid\npayaffiliate <code> — mark a code's pending credits as paid\naddrider <number> <name> — add a dispatch rider\nriders — list riders and who's free\nremoverider <number> — remove a rider`
+    `Commands:\nlink <slug> <phone_number_id> <token> — link a registered vendor's WhatsApp number\nvendors — list all vendors and their link status\naddaffiliate <code> <name> — create a creator's referral code\naffiliates — list codes and what's owed/paid\npayaffiliate <code> — mark a code's pending credits as paid\naddrider <number> <name> — add a dispatch rider\ncreditrider <number> <amount> — add to (or with a minus, take from) a rider's balance\napplications — rider sign-ups waiting for review\napplication <number> — see one in full, with the NIN\nriders — list riders and who's free\nremoverider <number> — remove a rider`
   );
 }

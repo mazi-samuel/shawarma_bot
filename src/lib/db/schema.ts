@@ -10,7 +10,9 @@ import {
   varchar,
   primaryKey,
   unique,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // Suggested categories shown to "food" vendors as quick-picks when adding an
 // item — stored as plain text on products.category either way (see below),
@@ -344,10 +346,12 @@ export const riders = pgTable("riders", {
   isOnline: boolean("is_online").notNull().default(false),
   // WhatsApp only allows messaging a rider within 24h of their last message.
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+  // Prepaid credit. The platform fee on each delivery comes out of it — see src/lib/billing/rider-wallet.ts.
+  balanceKobo: integer("balance_kobo").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const deliveryJobStatusValues = ["offered", "accepted", "picked_up", "delivered", "cancelled"] as const;
+export const deliveryJobStatusValues = ["offered", "accepted", "arrived", "picked_up", "delivered", "cancelled"] as const;
 export type DeliveryJobStatus = (typeof deliveryJobStatusValues)[number];
 
 /** At most one per order; created when the vendor taps "Request rider". */
@@ -365,6 +369,24 @@ export const deliveryJobs = pgTable("delivery_jobs", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Every change to a rider's balance. The unique keys make a payment or a delivery's fee count only once. */
+export const riderTransactions = pgTable(
+  "rider_transactions",
+  {
+    id: serial("id").primaryKey(),
+    riderPhone: varchar("rider_phone", { length: 20 })
+      .notNull()
+      .references(() => riders.phone),
+    kind: varchar("kind", { length: 12 }).notNull().$type<"topup" | "commission" | "adjustment">(),
+    amountKobo: integer("amount_kobo").notNull(),
+    balanceAfterKobo: integer("balance_after_kobo").notNull(),
+    reference: varchar("reference", { length: 100 }).unique(),
+    jobId: integer("job_id").references(() => deliveryJobs.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.jobId, table.kind)]
+);
 
 export const orderItems = pgTable("order_items", {
   id: serial("id").primaryKey(),
@@ -423,3 +445,39 @@ export const platformState = pgTable("platform_state", {
   context: jsonb("context").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A rider's sign-up, reviewed by the operator. The NIN is stored encrypted (src/lib/crypto.ts);
+ * `ninHash` lets us notice the same NIN used twice without keeping it readable. Rejecting an
+ * application wipes everything sensitive. See src/lib/bot/rider-signup.ts.
+ */
+export const riderApplications = pgTable(
+  "rider_applications",
+  {
+    id: serial("id").primaryKey(),
+    phone: varchar("phone", { length: 20 }).notNull(),
+    fullName: varchar("full_name", { length: 120 }).notNull(),
+    status: varchar("status", { length: 10 }).notNull().default("pending").$type<"pending" | "approved" | "rejected">(),
+    ninEncrypted: text("nin_encrypted"),
+    ninLast4: varchar("nin_last4", { length: 4 }),
+    ninHash: varchar("nin_hash", { length: 64 }),
+    address: text("address"),
+    area: varchar("area", { length: 150 }),
+    vehicle: varchar("vehicle", { length: 12 }),
+    plateNumber: varchar("plate_number", { length: 20 }),
+    guarantorName: varchar("guarantor_name", { length: 120 }),
+    guarantorPhone: varchar("guarantor_phone", { length: 20 }),
+    consentedAt: timestamp("consented_at", { withTimezone: true }).notNull(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // One live application per phone and per NIN. Rejected ones don't count, so people can re-apply.
+    uniqueIndex("rider_applications_active_phone")
+      .on(table.phone)
+      .where(sql`${table.status} in ('pending', 'approved')`),
+    uniqueIndex("rider_applications_active_nin")
+      .on(table.ninHash)
+      .where(sql`${table.status} in ('pending', 'approved')`),
+  ]
+);

@@ -31,7 +31,7 @@ import {
   type Variant,
 } from "@/lib/bot/menu-flow";
 import { getAllFaqs, getFaqById, createFaq, deleteFaq } from "@/lib/bot/faq";
-import { notifyCustomerStatusChange } from "@/lib/bot/notify";
+import { progressOrder, parseOrderButton, replyToVendor } from "@/lib/bot/order-progress";
 import { openReports, handleReportsMessage, REPORT_STEPS, type ReportsContext } from "@/lib/bot/reports";
 import { photosEnabled, saveItemPhoto, removeItemPhoto, discardPhoto } from "@/lib/bot/photos";
 import { distancePricing, DEFAULT_BASE_KOBO, DEFAULT_PER_KM_KOBO } from "@/lib/bot/delivery";
@@ -154,6 +154,13 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
     return;
   }
 
+  // The buttons on order alerts work from anywhere, so a busy vendor never has to open the menu.
+  const orderButton = parseOrderButton(text);
+  if (orderButton) {
+    await replyToVendor(vendor, await progressOrder(vendor, orderButton.orderId, orderButton.step));
+    return;
+  }
+
   // Old menus stay tappable in WhatsApp, so honour them from any browsing step.
   const step = ADMIN_MENU_IDS.has(text) && NAVIGATION_STEPS.has(state.step) ? "admin_main_menu" : state.step;
 
@@ -225,15 +232,8 @@ export async function handleAdminMessage(vendor: Vendor, msg: IncomingMessage): 
           .limit(1);
         const action = order ? NEXT_STATUS[order.status] : undefined;
         if (order && action) {
-          await db
-            .update(orders)
-            .set({ status: action.next, updatedAt: new Date() })
-            .where(and(eq(orders.id, orderId), eq(orders.vendorId, vendor.id)));
-          // The status change stands even if the customer can't be reached.
-          await notifyCustomerStatusChange(vendor, orderId, action.next).catch((err) =>
-            console.error(`Failed to notify customer about order ${orderId}`, err)
-          );
-          await sendText(creds(vendor), phone, `Order #${orderId} marked ${action.next}.`);
+          const result = await progressOrder(vendor, orderId, action.next);
+          await sendText(creds(vendor), phone, result.message);
         }
         await sendOrderDetail(vendor, orderId);
         return;

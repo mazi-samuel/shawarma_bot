@@ -78,10 +78,42 @@ intentional tradeoff (test ordering needs a second phone/number).
 Riders chat with the **platform** number. The operator manages them with `addrider <number> <name>`,
 `riders` and `removerider <number>`. A rider sends `online` / `offline` / `jobs` / `release`.
 
-A vendor sets Settings → Pickup address, then taps **Request rider** on a paid delivery order. Free
-riders get the pickup, drop-off and fee; the first to accept gets the contact numbers and taps
-**Picked up** and **Delivered**, which update the order and message the vendor and customer. The
-vendor pays the rider (the delivery fee settles to the vendor).
+A vendor sets Settings → Pickup address. When a paid order alert arrives, the vendor taps **Start
+preparing**, which tells the customer and, for a delivery, calls a rider automatically (the
+**Request rider** button is still there as a fallback). Free riders get the pickup, drop-off and
+fee; the first to accept gets the contact numbers and taps **I've arrived**, **Picked up** and
+**Delivered**. Each step updates the order and messages the vendor and customer. The vendor pays the
+rider (the delivery fee settles to the vendor).
+
+Rider sign-up (`src/lib/bot/rider-signup.ts`): anyone who messages the platform number can tap **I'm a rider**
+(or type `rider`). They agree to the privacy terms, then give their name, NIN, address, areas, vehicle, plate and a
+guarantor's name and phone, and confirm. The operator gets the summary with **Approve** / **Reject** buttons
+(`rider_ok_N` / `rider_no_N`; the NIN is masked there, and `application N` shows it in full). Commands: `applications`,
+`application N`. Approval calls `addRider`; rejection deletes the NIN, address and guarantor. The NIN is AES-256-GCM
+encrypted (`src/lib/crypto.ts`) the moment it arrives, so it is never readable in conversation state or the database;
+a keyed fingerprint stops one NIN being used twice. **Needs `DATA_ENCRYPTION_KEY`** (generate with
+`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`); without it sign-up stays closed.
+Lose the key and stored NINs can't be read, so keep a copy in a password manager. Needs migration `0012_rider_applications`.
+The NIN is not checked against NIMC; the operator verifies it by hand.
+
+Rider balance (`src/lib/billing/rider-wallet.ts`): riders prepay credit and the platform takes
+`RIDER_COMMISSION_PERCENT` (default 16) of each delivery fee when they tap **Delivered**. The vendor still pays
+the rider the full fee directly, so no delivery money passes through the platform. A rider is only offered
+(and can only accept) deliveries whose fee their balance covers. Rider commands: `balance`, `topup <amount>`
+(₦500–₦50,000, paid through Paystack). Operator: `creditrider <number> <amount>` (a minus takes money off).
+Every change is a row in `rider_transactions`, unique per payment reference and per delivery, so a repeated
+webhook or a double tap can't count twice. Needs migration `0011_rider_wallet`.
+
+Order progress (`src/lib/bot/order-progress.ts`): the alert's buttons (`ord_prep_N`, `ord_ready_N`,
+`ord_done_N`) work from any menu. **Ready** tells the customer (a pickup customer also gets the
+shop address and map pin; a delivery customer is told whether a rider is on the way) and tells a
+waiting rider. Taps are conditional on the previous status, so a double tap never messages twice.
+
+Reminders (`src/lib/bot/nudges.ts`): `GET /api/cron/nudges` with `Authorization: Bearer $CRON_SECRET`
+reminds a vendor once about an order that is unstarted (10 min), late (5 min past its time) or has no
+rider (5 min). The route stays closed until `CRON_SECRET` is set, and something must call it every few
+minutes: Vercel Cron on a paid plan (Hobby only allows daily), or any free pinger that can send the
+header. Thresholds can be changed with `NUDGE_PAID_MIN`, `NUDGE_LATE_MIN` and `NUDGE_NORIDER_MIN`.
 
 Delivery fees: a flat fee, or (Settings → Distance pricing) base + rate per km, each vendor's own.
 Distance is the straight line between the pickup and drop-off pins plus 30%, with no distance limit

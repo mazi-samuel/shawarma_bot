@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Shawarma Bot",
-  description: "A WhatsApp ordering bot platform. There is no web app here.",
+  title: "OGA MAZI",
+  description: "Take orders, get paid and arrange deliveries on WhatsApp.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

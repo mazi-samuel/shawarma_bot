@@ -30,6 +30,12 @@ const env = {
   SITE_URL: APP,
   BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_e2estore_secret",
   VERCEL_BLOB_API_URL: `${WA}/blob`,
+  CRON_SECRET: "e2e_cron_secret",
+  DATA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  // Reminders fire immediately, so the tests don't have to wait for real time to pass.
+  NUDGE_PAID_MIN: "0",
+  NUDGE_LATE_MIN: "-1000",
+  NUDGE_NORIDER_MIN: "0",
 };
 
 const children = [];
@@ -61,7 +67,7 @@ let counter = 0;
 /** Delivers one inbound message and returns what the bot sent in response. */
 async function send(phoneNumberId, from, input, { id } = {}) {
   const before = (await log()).length;
-  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_|job_|rep_|hist_|stock_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon|request_rider|set_pickup|set_distance|reports)$/.test(input);
+  const interactive = /^(start_signup|biz_|curr_|cat_|item_|variant_|qty_|page_|order_|faq_|bank_|sub_|fulfill_|confirm_|variants_|job_|ord_|rep_|hist_|stock_|start_rider|rider_|vehicle_)|^(order|by_code|track|faq|human|checkout|add_more|cancel_cart|orders|menu_items|faqs|settings|billing|advance|back|add_item|sample_menu|catalogue|toggle_avail|delete_item|add_faq|delete_faq|set_bank|set_greeting|set_currency|toggle_delivery|coupon|request_rider|set_pickup|set_distance|reports)$/.test(input);
   const message = input.photo
     ? { from, id: id ?? `wamid.${++counter}`, type: "image", image: { id: input.photo } }
     : input.lat
@@ -92,6 +98,12 @@ async function paystackWebhook(reference) {
   });
   if (res.status !== 200) throw new Error(`paystack webhook returned ${res.status}`);
   return (await log()).slice(before);
+}
+
+async function cron(secret = env.CRON_SECRET) {
+  const before = (await log()).length;
+  const res = await fetch(`${APP}/api/cron/nudges`, { headers: secret ? { authorization: `Bearer ${secret}` } : {} });
+  return { status: res.status, body: res.ok ? await res.json() : null, sent: (await log()).slice(before) };
 }
 
 const dump = (sent) => JSON.stringify(sent.map((s) => s.message));
@@ -331,29 +343,203 @@ async function run() {
   await send(V, ADMIN, orderRow);
   expect(await send(V, ADMIN, "request_rider"), /No riders are free/, "no riders online yet");
 
+  // Riders prepay: with no balance they are online but offered nothing.
   out = await send(P, R1, "online");
-  expect(out, /Awolowo Road.*maps\.google\.com.*job_accept_/, "rider coming online sees the waiting job");
+  expect(out, /Balance: ₦0.*higher balance/, "a rider with no balance is not offered the job");
+  expect(await send(P, R1, "topup"), /How much/, "top-up asks for an amount");
+  expect(await send(P, R1, "topup 100"), /Top up between ₦500 and ₦50,000/, "top-up amount limits");
+  out = await send(P, R1, "topup 20,000");
+  expect(out, /Tap to pay ₦20,000.*fake-checkout/, "top-up gives a payment link");
+  const topUpRef = dump(out).match(/fake-checkout\/(rider_[\w]+)/)[1];
+  out = await paystackWebhook(topUpRef);
+  expect(out, /₦20,000 added\. Your balance is ₦20,000.*Awolowo Road.*Platform fee: ₦16,000 \(16%.*You keep: ₦84,000.*job_accept_/, "paid top-up credits the rider and offers the waiting job");
   const accept = dump(out).match(/job_accept_\d+/)[0];
+  checks++;
+  if ((await paystackWebhook(topUpRef)).length !== 0) throw new Error("a repeated top-up webhook credited twice");
+  console.log("  ok  a repeated payment webhook is credited once");
+  expect(await send(P, OP, `creditrider ${R2} 20000`), /now has ₦20,000/, "operator credits a rider");
+  expect(await send(P, OP, "creditrider 2348000000000 500"), /No rider with/, "unknown rider refused");
+  expect(await send(P, OP, "creditrider abc"), /Commands:/, "malformed command shows help");
   expect(await send(P, R2, "online"), /job_accept_/, "second rider sees it too");
   expect(await send(V, ADMIN, "request_rider"), /Sent order .* 2 riders/, "offer broadcast");
   out = await send(P, R1, accept);
-  expect(out, new RegExp(`${CUSTOMER}.*job_picked_.*accepted order.*rider has been assigned`), "accept tells rider, vendor, customer");
+  expect(out, new RegExp(`${CUSTOMER}.*job_arrived_.*accepted order.*rider has been assigned`), "accept tells rider, vendor, customer");
   expect(await send(P, R2, accept), /already took/, "second accept loses");
   expect(await send(V, ADMIN, "request_rider"), /already has/, "no double dispatch");
 
   expect(await send(P, R1, "release"), /can no longer take it.*Released.*job_accept_/, "release re-offers");
-  expect(await send(P, R2, accept), /job_picked_/, "other rider takes over");
+  expect(await send(P, R2, accept), /job_arrived_/, "other rider takes over");
+  const arrived = accept.replace("accept", "arrived");
   const picked = accept.replace("accept", "picked");
   const delivered = accept.replace("accept", "delivered");
-  expect(await send(P, R1, picked), /doesn't apply/, "only the assigned rider can progress it");
+  const oid = orderRow.replace("order_", "");
+  expect(await send(P, R1, arrived), /doesn't apply/, "only the assigned rider can progress it");
   expect(await send(P, R2, delivered), /doesn't apply/, "cannot deliver before pickup");
+  out = await send(P, R2, arrived);
+  expect(out, new RegExp(`job_picked_.*isn't marked ready yet.*ord_prep_${oid}.*has arrived at`), "arrival tells rider, vendor and customer");
+  expect(await send(V, ADMIN, `ord_prep_${oid}`), /being prepared \(customer told\)/, "vendor starts preparing from the alert button");
+  expect(await send(V, ADMIN, `ord_prep_${oid}`), /already preparing/, "double tap changes nothing");
+  out = await send(V, ADMIN, `ord_ready_${oid}`);
+  expect(out, /Emeka is collecting it now/, "ready tells the customer who is collecting");
+  expect(out, /Order #\d+ is ready for collection at/, "ready tells the rider");
+  expect(out, /Your rider has been told/, "ready tells the vendor");
   expect(await send(P, R2, picked), /job_delivered_.*on its way/, "picked up");
   expect(await send(P, R2, "release"), /already picked/, "no release after pickup");
-  expect(await send(P, R2, delivered), /delivered. Thank you.*has been delivered/, "delivered");
+  expect(await send(P, R2, delivered), /delivered. Thank you.*Platform fee: ₦16,000\. Balance: ₦4,000.*has been delivered/, "delivered, with the platform fee taken");
+  expect(await send(P, R2, "balance"), /Balance: ₦4,000.*Platform fee: −₦16,000.*Adjustment: \+₦20,000/, "balance shows recent activity");
   expect(await send(V, ADMIN, orderRow), /completed/, "delivery completed the order");
   expect(await send(P, OP, "riders"), /Musa Bello.*Emeka/, "rider list");
   expect(await send(P, OP, `removerider ${R2}`), /Removed/, "rider removed");
   expect(await send(P, R2, "online"), /Welcome to OGA MAZI/, "removed rider is no longer treated as one");
+
+  console.log("Rider sign-up");
+  const RS1 = "2348077771111";
+  const RS2 = "2348077772222";
+  const RS3 = "2348077773333";
+  const NIN = "12345678901";
+  expect(await send(P, RS1, "hi"), /start_rider.*I'm a rider/, "welcome offers rider sign-up");
+  expect(await send(P, RS1, "start_rider"), /Ride with OGA MAZI.*encrypted.*rider_agree/, "sign-up explains what is collected");
+  expect(await send(P, RS1, "maybe"), /I agree/, "consent is required");
+  expect(await send(P, RS1, "rider_agree"), /full name/, "asks for the name");
+  expect(await send(P, RS1, "Musa"), /first and last name/, "one-word name refused");
+  expect(await send(P, RS1, "Musa Bello"), /11-digit NIN/, "asks for the NIN");
+  expect(await send(P, RS1, "12345"), /exactly 11 digits/, "short NIN refused");
+  expect(await send(P, RS1, NIN), /home address/, "valid NIN accepted");
+  expect(await send(P, RS1, "Lekki"), /full home address/, "short address refused");
+  expect(await send(P, RS1, "12 Bode Thomas Street, Surulere"), /Which areas/, "asks where they deliver");
+  expect(await send(P, RS1, "Ikeja, Yaba"), /vehicle_motorbike/, "vehicle list");
+  expect(await send(P, RS1, "hello"), /vehicle_motorbike/, "a greeting repeats the question without losing progress");
+  expect(await send(P, RS1, "vehicle_motorbike"), /plate number/, "motorbikes are asked for a plate");
+  expect(await send(P, RS1, "abc-123xy"), /guarantor/, "asks for a guarantor");
+  expect(await send(P, RS1, "Ada Okafor"), /phone number/, "asks for the guarantor's phone");
+  expect(await send(P, RS1, "123"), /Nigerian number/, "bad guarantor phone refused");
+  out = await send(P, RS1, "0803 123 4567");
+  expect(out, /Please check your details.*Musa Bello.*•••••••8901.*Ikeja, Yaba.*Motorbike \(ABC-123XY\).*Ada Okafor, \+2348031234567.*rider_submit/, "summary shows masked NIN");
+  checks++;
+  if (dump(out).includes(NIN)) throw new Error("the full NIN was sent back in the summary");
+  out = await send(P, RS1, "rider_submit");
+  expect(out, /Application #\d+ received.*New rider application.*•••••••8901.*rider_ok_\d+.*rider_no_\d+/, "application reaches the operator");
+  checks++;
+  if (dump(out).includes(NIN)) throw new Error("the full NIN was sent to the operator alert");
+  console.log("  ok  the operator alert hides the full NIN");
+  const appId = dump(out).match(/rider_ok_(\d+)/)[1];
+  expect(await send(P, RS1, "any news?"), /being reviewed/, "applicant told it is pending");
+
+  await send(P, RS2, "start_rider");
+  await send(P, RS2, "rider_agree");
+  await send(P, RS2, "Chidi Okeke");
+  expect(await send(P, RS2, NIN), /already registered with another number/, "the same NIN can't be used twice");
+  expect(await send(P, RS2, "cancel"), /cancelled/, "applicant can cancel");
+
+  expect(await send(P, OP, "applications"), new RegExp(`#${appId} Musa Bello`), "operator lists pending applications");
+  expect(await send(P, OP, `application ${appId}`), new RegExp(`NIN: ${NIN}.*rider_ok_${appId}`), "operator sees the full NIN to verify");
+  out = await send(P, OP, `rider_ok_${appId}`);
+  expect(out, /Welcome aboard, Musa.*topup 1000/, "approved rider is told how to start");
+  expect(out, /Approved Musa Bello.*They've been told/, "operator sees the result");
+  expect(await send(P, OP, `rider_ok_${appId}`), /already approved/, "approving twice does nothing");
+  expect(await send(P, RS1, "balance"), /Balance: ₦0/, "approved applicant is now a rider");
+  expect(await send(P, OP, "riders"), /Musa Bello.*balance ₦0/, "approved rider appears in the list");
+
+  await send(P, RS3, "start_rider");
+  await send(P, RS3, "rider_agree");
+  await send(P, RS3, "Tunde Bakare");
+  await send(P, RS3, "98765432109");
+  await send(P, RS3, "4 Allen Avenue, Ikeja");
+  await send(P, RS3, "Ikeja");
+  expect(await send(P, RS3, "vehicle_foot"), /guarantor/, "no plate is asked for someone on foot");
+  await send(P, RS3, "Bola Bakare");
+  await send(P, RS3, "08051112222");
+  out = await send(P, RS3, "rider_submit");
+  const rejectId = dump(out).match(/rider_no_(\d+)/)[1];
+  out = await send(P, OP, `rider_no_${rejectId}`);
+  expect(out, /can't approve your application/, "rejected applicant is told");
+  expect(out, /Rejected Tunde Bakare.*deleted/, "operator sees the rejection");
+  expect(await send(P, OP, `application ${rejectId}`), /rejected.*deleted/, "a rejected application keeps no personal details");
+  expect(await send(P, RS3, "start_rider"), /Ride with OGA MAZI/, "a rejected applicant can apply again");
+  await send(P, RS3, "cancel");
+
+  console.log("Order progress and reminders");
+  const placeOrder = async (pin) => {
+    await send(V, CUSTOMER, "menu");
+    await send(V, CUSTOMER, "by_code");
+    await send(V, CUSTOMER, "zobo");
+    await send(V, CUSTOMER, "qty_1");
+    await send(V, CUSTOMER, "checkout");
+    let link;
+    if (pin) {
+      await send(V, CUSTOMER, "fulfill_delivery");
+      link = await send(V, CUSTOMER, pin);
+    } else {
+      link = await send(V, CUSTOMER, "fulfill_pickup");
+    }
+    const alert = await paystackWebhook(dump(link).match(/fake-checkout\/(order_[\w]+)/)[1]);
+    return { alert, id: dump(alert).match(/ord_prep_(\d+)/)[1] };
+  };
+  const finishDelivery = async (acceptId) => {
+    await send(P, R1, acceptId.replace("accept", "picked"));
+    await send(P, R1, acceptId.replace("accept", "delivered"));
+  };
+
+  // A delivery: starting to cook calls the rider, and the rider's taps update everyone.
+  let o = await placeOrder({ lat: 6.6018, lng: 3.3515 });
+  expect(o.alert, /ord_prep_\d+.*Start preparing/, "new-order alert has a start button");
+  expect(o.alert, /call a rider for you/, "alert says a rider will be called");
+  out = await send(V, ADMIN, `ord_prep_${o.id}`);
+  expect(out, /job_accept_/, "starting preparation offers the job to riders");
+  expect(out, /Sent order #\d+ to 1 rider\./, "vendor is told a rider was called");
+  expect(out, /being prepared/, "customer and vendor told it is being prepared");
+  const autoAccept = dump(out).match(/job_accept_\d+/)[0];
+  await send(P, R1, autoAccept);
+  out = await send(V, ADMIN, `ord_ready_${o.id}`);
+  expect(out, /Musa Bello is collecting it now/, "customer told the rider is collecting it");
+  expect(out, /ready for collection/, "rider told the food is ready");
+  expect(await send(V, ADMIN, `ord_ready_${o.id}`), /already ready/, "second Ready tap changes nothing");
+  out = await send(P, R1, autoAccept.replace("accept", "arrived"));
+  expect(out, /arrived to collect order #\d+\./, "vendor told the rider arrived once the food is ready");
+  expect(out, /job_picked_/, "rider gets the pickup button");
+  await finishDelivery(autoAccept);
+
+  // A pickup: the customer is told where to come when the food is ready.
+  o = await placeOrder();
+  expect(o.alert, /we'll tell the customer/, "pickup alert");
+  await send(V, ADMIN, `ord_prep_${o.id}`);
+  out = await send(V, ADMIN, `ord_ready_${o.id}`);
+  expect(out, /ready for pickup.*Awolowo Road/, "customer gets the pickup address");
+  expect(out, /ord_done_\d+/, "vendor gets a handed-over button");
+  expect(await send(V, ADMIN, `ord_done_${o.id}`), /marked complete.*is complete/, "handed over completes the order");
+
+  // Reminders, which need a secret and fire once.
+  checks++;
+  if ((await cron("wrong")).status !== 401 || (await cron(null)).status !== 401) throw new Error("reminders endpoint is not protected");
+  console.log("  ok  reminders endpoint refuses callers without the secret");
+
+  o = await placeOrder();
+  let nudge = await cron();
+  expect(nudge.sent, new RegExp(`Order #${o.id} is paid and waiting.*ord_prep_${o.id}`), "vendor reminded about an unstarted order");
+  nudge = await cron();
+  checks++;
+  if (dump(nudge.sent).includes(`Order #${o.id} is paid and waiting`)) throw new Error("the same reminder was sent twice");
+  console.log("  ok  a reminder is sent only once");
+
+  await send(V, ADMIN, `ord_prep_${o.id}`);
+  nudge = await cron();
+  expect(nudge.sent, new RegExp(`Order #${o.id} should be ready by now.*ord_ready_${o.id}`), "vendor reminded about a late order");
+  await send(V, ADMIN, `ord_ready_${o.id}`);
+  await send(V, ADMIN, `ord_done_${o.id}`);
+
+  await send(P, R1, "offline");
+  o = await placeOrder({ lat: 6.6018, lng: 3.3515 });
+  expect(await send(V, ADMIN, `ord_prep_${o.id}`), /No riders are free/, "no rider free at the moment");
+  nudge = await cron();
+  expect(nudge.sent, new RegExp(`No rider has accepted order #${o.id}`), "vendor told when nobody accepts");
+  await send(V, ADMIN, `ord_ready_${o.id}`);
+  expect(await send(P, R1, "online"), /higher balance than your ₦4,000/, "a rider whose balance is too low is told so");
+  out = await send(P, R1, "topup 20000");
+  out = await paystackWebhook(dump(out).match(/fake-checkout\/(rider_[\w]+)/)[1]);
+  expect(out, /Your balance is ₦24,000.*job_accept_/, "topping up releases the waiting delivery");
+  const waiting = dump(out).match(/job_accept_\d+/)[0];
+  await send(P, OP, `creditrider ${R1} -20000`);
+  expect(await send(P, R1, waiting), /need at least ₦16,000.*Yours is ₦4,000/, "accepting without enough balance is refused");
 
   console.log("Distance pricing");
   await send(V, ADMIN, "menu");

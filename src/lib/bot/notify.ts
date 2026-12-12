@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { orders, customers, orderItems, productVariants, products } from "@/lib/db/schema";
-import { sendText } from "@/lib/whatsapp/client";
+import { orders, customers, orderItems, productVariants, products, riders } from "@/lib/db/schema";
+import { sendText, sendInteractiveButtons } from "@/lib/whatsapp/client";
+import { getJobForOrder } from "@/lib/bot/dispatch";
 import type { Vendor } from "@/lib/vendor/vendor";
 import { formatMoney, formatEta } from "@/lib/bot/messages";
 
@@ -38,6 +39,29 @@ export async function notifyCustomerOrderPaid(vendor: Vendor, orderId: number): 
   );
 }
 
+function mapLink(vendor: Vendor): string {
+  return vendor.pickupLat != null && vendor.pickupLng != null
+    ? `\nhttps://maps.google.com/?q=${vendor.pickupLat},${vendor.pickupLng}`
+    : "";
+}
+
+/** What a customer is told when the vendor finishes their order. It depends on how the order reaches them. */
+async function readyMessage(vendor: Vendor, order: typeof orders.$inferSelect): Promise<string> {
+  const id = order.id;
+  if (order.fulfillmentType !== "delivery") {
+    const where = vendor.pickupAddress ? `\n📍 ${vendor.businessName}\n${vendor.pickupAddress}${mapLink(vendor)}` : "";
+    return `Order #${id} is ready for pickup! 🎉 Come on by.${where}`;
+  }
+  const job = await getJobForOrder(id);
+  // No rider was requested, so the vendor is delivering it themselves.
+  if (!job || job.status === "cancelled") return `Order #${id} is packed and on its way! 🚚`;
+  if (job.status === "offered" || !job.riderPhone) {
+    return `Order #${id} is ready! 🎉 We're waiting for a rider to collect it, and we'll tell you as soon as it's on its way. 🛵`;
+  }
+  const [rider] = await db.select().from(riders).where(eq(riders.phone, job.riderPhone)).limit(1);
+  return `Order #${id} is ready! 🎉 ${rider?.name ?? "Your rider"} is collecting it now. 🛵`;
+}
+
 export async function notifyCustomerStatusChange(
   vendor: Vendor,
   orderId: number,
@@ -47,18 +71,14 @@ export async function notifyCustomerStatusChange(
   const credentials = creds(vendor);
   if (!row || !credentials) return;
 
-  const readyLine =
-    row.order.fulfillmentType === "delivery"
-      ? `Order #${orderId} is packed and on its way! 🚚`
-      : `Order #${orderId} is ready for pickup! 🎉 Come on by.`;
-
-  const copy: Record<string, string> = {
-    preparing: `Your order #${orderId} is now being prepared. 👨‍🍳`,
-    ready: readyLine,
-    completed: `Order #${orderId} marked complete. Thanks for ordering!${vendor.businessType === "goods" ? "" : " Hope you enjoyed it! 🌯"}`,
+  const copy: Record<string, () => string | Promise<string>> = {
+    preparing: () => `Your order #${orderId} is now being prepared. 👨‍🍳`,
+    ready: () => readyMessage(vendor, row.order),
+    completed: () =>
+      `Order #${orderId} marked complete. Thanks for ordering!${vendor.businessType === "goods" ? "" : " Hope you enjoyed it! 🌯"}`,
   };
 
-  await sendText(credentials, row.customer.phoneNumber, copy[status]!);
+  await sendText(credentials, row.customer.phoneNumber, await copy[status]!());
 }
 
 /** Pings the vendor's own admin number — the same number that manages orders/menu/FAQs by chatting with the bot. */
@@ -86,9 +106,18 @@ export async function notifyVendorNewOrder(vendor: Vendor, orderId: number): Pro
   const fulfillmentLine =
     row.order.fulfillmentType === "delivery" ? `🚚 Deliver to: ${row.order.deliveryAddress}\n` : "🏪 Pickup\n";
 
-  await sendText(
+  const start = vendor.businessType === "goods" ? "start packing" : "start cooking";
+  const nextStep =
+    row.order.fulfillmentType === "delivery"
+      ? vendor.pickupAddress
+        ? `Tap below when you ${start}. We'll call a rider for you then. 🛵`
+        : `Tap below when you ${start}. To have riders collect orders, set a pickup address under menu → Settings.`
+      : `Tap below when you ${start}, and we'll tell the customer.`;
+
+  await sendInteractiveButtons(
     credentials,
     vendor.adminPhone,
-    `🔔 New paid order #${orderId} from ${row.customer.name ?? row.customer.phoneNumber}\n${fulfillmentLine}${lines}\nTotal: ${formatMoney(row.order.totalKobo, vendor.currency)}\n\nType "menu" here to open your admin menu and update its status.`
+    `🔔 New paid order #${orderId} from ${row.customer.name ?? row.customer.phoneNumber}\n${fulfillmentLine}${lines}\nTotal: ${formatMoney(row.order.totalKobo, vendor.currency)}\n\n${nextStep}`,
+    [{ id: `ord_prep_${orderId}`, title: "🍳 Start preparing" }]
   );
 }
